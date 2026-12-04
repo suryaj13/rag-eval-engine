@@ -55,7 +55,46 @@ class SentenceTransformerEmbedder:
         return vecs.astype(np.float32)
 
 
+class GloveEmbedder:
+    """Mean of GloVe word vectors (gensim-data `glove-wiki-gigaword-*` format). A cheap dense
+    baseline that runs on CPU with no model server: semantic-ish, but blind to word order."""
+
+    def __init__(self, path: str | None = None, dim: int = 100):
+        import gzip
+        import os
+        from pathlib import Path
+
+        default = Path.home() / ".cache" / "rageval" / f"glove-wiki-gigaword-{dim}.gz"
+        path = path or os.environ.get("RAGEVAL_GLOVE", str(default))
+        if not Path(path).exists():
+            raise FileNotFoundError(f"{path} missing; run scripts/download_glove.sh")
+        self.name, self.dim = f"glove-{dim}", dim
+        self.vocab: dict[str, int] = {}
+        rows = []
+        with gzip.open(path, "rt", encoding="utf8") as f:
+            first = f.readline().split()
+            if len(first) != 2:  # no word2vec header: first line is already a vector
+                f.seek(0)
+            for line in f:
+                word, *vals = line.rstrip().split(" ")
+                if len(vals) != dim:
+                    continue
+                self.vocab[word] = len(rows)
+                rows.append(np.asarray(vals, dtype=np.float32))
+        self._vecs = np.vstack(rows)
+
+    def embed(self, texts: list[str]) -> np.ndarray:
+        out = np.zeros((len(texts), self.dim), dtype=np.float32)
+        for i, text in enumerate(texts):
+            ids = [self.vocab[t] for t in _TOKEN.findall(text.lower()) if t in self.vocab]
+            if ids:
+                out[i] = self._vecs[ids].mean(axis=0)
+        return _normalize(out)
+
+
 def get_embedder(name: str) -> Embedder:
+    if name.startswith("glove"):
+        return GloveEmbedder(dim=int(name.split("-")[1]) if "-" in name else 100)
     if name.startswith("hashing"):
         dim = int(name.split("-")[1]) if "-" in name else 512
         return HashingEmbedder(dim)

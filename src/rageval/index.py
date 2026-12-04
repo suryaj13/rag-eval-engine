@@ -19,6 +19,7 @@ class Hit:
 class InMemoryIndex:
     def __init__(self, embedder: Embedder):
         self.embedder = embedder
+        self.name = embedder.name
         self.chunks: list[Chunk] = []
         self._vecs: np.ndarray | None = None
 
