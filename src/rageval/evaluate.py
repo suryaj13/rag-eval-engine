@@ -1,0 +1,82 @@
+"""Run a labeled query set against a retrieval config and report metrics."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .chunking import chunk_text
+from .embed import Embedder
+from .index import InMemoryIndex
+from .metrics import dedupe, mrr, ndcg_at_k, recall_at_k
+from .rerank import NoopReranker, Reranker
+
+
+@dataclass
+class EvalResult:
+    config: str
+    n_queries: int
+    recall_at_5: float
+    recall_at_10: float
+    mrr: float
+    ndcg_at_10: float
+    p50_ms: float
+
+    def row(self) -> str:
+        return (
+            f"| {self.config} | {self.recall_at_5:.3f} | {self.recall_at_10:.3f} "
+            f"| {self.mrr:.3f} | {self.ndcg_at_10:.3f} | {self.p50_ms:.1f} |"
+        )
+
+
+TABLE_HEADER = (
+    "| config | recall@5 | recall@10 | MRR | nDCG@10 | p50 latency (ms) |\n"
+    "|---|---|---|---|---|---|"
+)
+
+
+def load_jsonl(path: str | Path) -> list[dict]:
+    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+
+
+def build_index(corpus: list[dict], embedder: Embedder, size: int, overlap: int) -> InMemoryIndex:
+    index = InMemoryIndex(embedder)
+    for doc in corpus:
+        index.add(chunk_text(doc["id"], doc["text"], size=size, overlap=overlap))
+    return index
+
+
+def evaluate(
+    index: InMemoryIndex,
+    queries: list[dict],
+    reranker: Reranker | None = None,
+    candidates: int = 50,
+) -> EvalResult:
+    """`queries` rows look like {"query": str, "relevant": [doc_id, ...]}. Scored at doc level."""
+    reranker = reranker or NoopReranker()
+    r5 = r10 = rr = nd = 0.0
+    latencies = []
+    for q in queries:
+        relevant = set(q["relevant"])
+        t0 = time.perf_counter()
+        hits = reranker.rerank(q["query"], index.search(q["query"], k=candidates))
+        latencies.append((time.perf_counter() - t0) * 1000)
+        ranked = dedupe([h.chunk.doc_id for h in hits])
+        r5 += recall_at_k(ranked, relevant, 5)
+        r10 += recall_at_k(ranked, relevant, 10)
+        rr += mrr(ranked, relevant)
+        nd += ndcg_at_k(ranked, relevant, 10)
+    n = max(len(queries), 1)
+    latencies.sort()
+    p50 = latencies[len(latencies) // 2] if latencies else 0.0
+    return EvalResult(
+        config=f"{index.embedder.name} + {reranker.name}",
+        n_queries=len(queries),
+        recall_at_5=r5 / n,
+        recall_at_10=r10 / n,
+        mrr=rr / n,
+        ndcg_at_10=nd / n,
+        p50_ms=p50,
+    )
