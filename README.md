@@ -32,6 +32,14 @@
 
 ![recall at k](assets/recall_at_k.png)
 
+**Can a better hybrid beat BM25? I tuned it honestly, and no.** I swept the fusion weight for weighted RRF and normalized-score fusion. On the test set, score fusion at 0.85 BM25 *looks* like a win (0.914 vs 0.908), but that means tuning on test data. On a disjoint 1,000-question held-out dev set, **no mix beats BM25 alone** (0.931 vs at best 0.924), so the test-set "win" is noise. RRF never gets close at any weight, because rank-only fusion throws away how confident each retriever was.
+
+![fusion sweep](assets/fusion_sweep.png)
+
+**Why BM25 wins here:** SQuAD questions reuse their passage's words. When 80%+ of a question's words appear in the gold passage, BM25 finds it **100%** of the time. Under 40% overlap that drops to **40%**. The low-overlap questions are exactly where a strong dense model should earn its keep, so a real sentence-embedding model is the next row to add.
+
+![overlap](assets/overlap.png)
+
 **Chunk size matters, and differently per retriever.** BM25 gets better as chunks grow (0.86 → 0.91 recall@5). Mean-pooled GloVe only improves at 25-word chunks, where the average isn't washed out.
 
 ![chunk sweep](assets/chunk_sweep.png)
@@ -94,7 +102,7 @@ flowchart LR
 - [x] BM25 + hybrid retrieval (reciprocal rank fusion)
 - [x] chunk size sweep chart
 - [ ] MiniLM + cross-encoder rows (needs a Hugging Face download)
-- [ ] weighted RRF, so a weak retriever can't drag the strong one down
+- [x] weighted RRF + normalized-score fusion, tuned on a held-out dev set
 - [ ] a harder benchmark with less lexical overlap (Natural Questions or BEIR)
 - [ ] pgvector backend + HNSW vs exact recall comparison
 - [ ] answer-level evals (faithfulness) on top of retrieval evals

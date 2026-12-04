@@ -69,6 +69,10 @@
   .row b { color:var(--blue); font-family:var(--mono); font-weight:500; }
   #loading { color:var(--muted); font-family:var(--mono); font-size:13px; }
   .k { color:var(--muted); font-size:12px; }
+  .mix { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13px; color:var(--muted); margin:0 0 14px; }
+  .mix select { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:5px 8px; font:inherit; font-size:12.5px; }
+  .mix input[type=range] { width:160px; accent-color:var(--purple); }
+  .mix b { color:var(--purple); font-family:var(--mono); font-weight:500; }
 </style>
 </head>
 <body>
@@ -92,6 +96,10 @@
       <button class="btn" id="rand">🎲 random benchmark question</button>
     </div>
     <div class="chips" id="chips"></div>
+    <div class="mix"><span>hybrid mix:</span>
+      <select id="fusion"><option value="rrf">reciprocal rank fusion</option><option value="score">normalized-score fusion</option></select>
+      <span>dense</span><input type="range" id="w" min="0" max="1" step="0.05" value="0.5"><span>BM25</span><b id="v-w">0.50</b>
+    </div>
     <div id="loading">loading 2,067 passages + GloVe vectors…</div>
     <div class="cols" id="results"></div>
   </section>
@@ -99,6 +107,11 @@
   <section class="pane" id="p-bench">
     <div class="bar"><button class="btn primary" id="runb">▶ run the eval in your browser</button><span class="k" id="bstat" style="align-self:center"></span></div>
     <div class="prog"><div id="bprog"></div></div>
+    <div class="mix" id="bmix" style="display:none"><span>re-score hybrid instantly:</span>
+      <select id="bfusion"><option value="rrf">reciprocal rank fusion</option><option value="score">normalized-score fusion</option></select>
+      <span>dense</span><input type="range" id="bw" min="0" max="1" step="0.05" value="0.5"><span>BM25</span><b id="v-bw">0.50</b>
+      <span class="k">On a held-out dev set no mix beats BM25 alone (0.931 vs best 0.924), so the README tunes there and reports here.</span>
+    </div>
     <div class="card"><table id="btab"><thead><tr><th>retriever</th><th>recall@1</th><th>recall@5</th><th>recall@10</th><th>MRR</th><th>nDCG@10</th><th>ms / query</th></tr></thead><tbody></tbody></table></div>
     <div class="two">
       <div class="card"><div class="k" style="margin-bottom:6px">recall@k: share of questions whose gold passage is in the top k</div><canvas id="curve" height="260"></canvas></div>

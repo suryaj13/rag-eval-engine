@@ -1,4 +1,4 @@
-import { BM25Index, GloveEmbedder, HybridIndex, VectorIndex, buildIndex, chunkText, dedupe,
+import { BM25Index, GloveEmbedder, HybridIndex, VectorIndex, buildIndex, chunkText, dedupe, fuse,
          rankOf, summarize, tokenize } from "./engine.js";
 
 const $ = (id) => document.getElementById(id);
@@ -63,18 +63,28 @@ function search(q) {
   renderCols($("results"), q, view, gold.get(q));
   history.replaceState(null, "", `#q=${encodeURIComponent(q)}`);
 }
+function applyMix() {
+  $("v-w").textContent = (+$("w").value).toFixed(2);
+  if (idx.hybrid) { idx.hybrid.weight = +$("w").value; idx.hybrid.fusion = $("fusion").value; }
+  NAMES.hybrid = `hybrid ${$("fusion").value === "rrf" ? "RRF" : "score"} · ${(+$("w").value).toFixed(2)} BM25`;
+  search();
+}
+$("w").addEventListener("input", applyMix);
+$("fusion").addEventListener("change", applyMix);
 $("go").addEventListener("click", () => search());
 $("q").addEventListener("keydown", (e) => e.key === "Enter" && search());
 $("rand").addEventListener("click", () => search(queries[Math.floor(Math.random() * queries.length)][0]));
 
 // -- benchmark tab ------------------------------------------------------------------------
-let ranks = null;
+let ranks = null, lists = null;
 $("runb").addEventListener("click", async () => {
   $("runb").disabled = true;
   ranks = { bm25: [], glove: [], hybrid: [] };
+  lists = [];
   const times = { bm25: 0, glove: 0, hybrid: 0 };
   for (let i = 0; i < queries.length; i += 20) {
     for (const [q, rel] of queries.slice(i, i + 20)) {
+      lists.push([idx.bm25.search(q, 100), idx.glove.search(q, 100), rel]);
       for (const k of Object.keys(ranks)) {
         const t0 = performance.now();
         ranks[k].push(rankOf(idx[k], q, rel));
@@ -89,8 +99,26 @@ $("runb").addEventListener("click", async () => {
   }
   $("runb").disabled = false;
   $("runb").textContent = "↻ run again";
+  $("bmix").style.display = "flex";
+  lastTimes = times;
   $("bstat").textContent = `done · recall and MRR match the README exactly (${queries.length} questions)`;
 });
+
+let lastTimes = null;
+function rescoreHybrid() {
+  $("v-bw").textContent = (+$("bw").value).toFixed(2);
+  if (!lists) return;
+  const opts = { weight: +$("bw").value, fusion: $("bfusion").value, k: 150 };
+  ranks.hybrid = lists.map(([a, b, rel]) => {
+    const docs = dedupe(fuse(a, b, opts).map((h) => h.chunk.docId)).slice(0, 50);
+    const r = docs.indexOf(rel);
+    return r < 0 ? null : r + 1;
+  });
+  NAMES.hybrid = `hybrid ${opts.fusion === "rrf" ? "RRF" : "score"} · ${opts.weight.toFixed(2)} BM25`;
+  renderBench(lastTimes, queries.length);
+}
+$("bw").addEventListener("input", rescoreHybrid);
+$("bfusion").addEventListener("change", rescoreHybrid);
 
 function renderBench(times, n) {
   const sums = Object.fromEntries(Object.entries(ranks).map(([k, r]) => [k, summarize(r)]));
