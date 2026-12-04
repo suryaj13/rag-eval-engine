@@ -5,6 +5,8 @@
 ![mcp](https://img.shields.io/badge/MCP-server-d2a8ff)
 ![license](https://img.shields.io/badge/license-MIT-3fb950)
 
+### ▶ [try it live: search 2,067 Wikipedia passages with BM25 vs dense vs hybrid, side by side](https://suryaj13.github.io/rag-eval-engine/)
+
 **RAG you can measure.** Most RAG demos never check whether retrieval works. This one ships with the eval harness first: recall@k, MRR, nDCG, latency, and reranker ablations, plus an MCP server so Claude or Cursor can query the index directly.
 
 ## results
@@ -84,6 +86,7 @@ flowchart LR
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `evaluate.py` | runs a config over labeled queries, reports a table row |
 | `mcp_server.py` | exposes search over MCP |
+| `docs/` | the [live playground](https://suryaj13.github.io/rag-eval-engine/): a JS port that runs the benchmark in your browser, parity-tested against the Python |
 
 ## roadmap
 
