@@ -114,21 +114,31 @@ export class VectorIndex {
   }
 }
 
+// fusion "rrf": w * 2/(rrfK + rank)  ·  fusion "score": w * min-max-normalized score
+// (weight = share for retriever a; 0.5 + rrf is classic unweighted RRF). Mirrors bm25.py.
+export function fuse(listA, listB, { weight = 0.5, fusion = "rrf", rrfK = 60, k = 10 } = {}) {
+  const fused = new Map(), byId = new Map();
+  for (const [hits, w] of [[listA, weight], [listB, 1 - weight]]) {
+    const hi = hits.length ? hits[0].score : 0, lo = hits.length ? hits[hits.length - 1].score : 0;
+    const span = hi - lo || 1;
+    hits.forEach((hit, r) => {
+      const s = fusion === "rrf" ? (2 * w) / (rrfK + r + 1) : (w * (hit.score - lo)) / span;
+      fused.set(hit.chunk.id, (fused.get(hit.chunk.id) || 0) + s);
+      byId.set(hit.chunk.id, hit.chunk);
+    });
+  }
+  return [...fused.keys()].sort((x, y) => fused.get(y) - fused.get(x)).slice(0, k)
+    .map((id) => ({ chunk: byId.get(id), score: fused.get(id) }));
+}
+
 export class HybridIndex {
-  constructor(a, b, rrfK = 60, depth = 100) {
-    Object.assign(this, { a, b, rrfK, depth, name: `hybrid(${a.name} + ${b.name})` });
+  constructor(a, b, rrfK = 60, depth = 100, weight = 0.5, fusion = "rrf") {
+    Object.assign(this, { a, b, rrfK, depth, weight, fusion, name: `hybrid(${a.name} + ${b.name})` });
   }
   add(chunks) { this.a.add(chunks); this.b.add(chunks); }
   search(query, k = 10) {
-    const fused = new Map(), byId = new Map();
-    for (const index of [this.a, this.b]) {
-      index.search(query, this.depth).forEach((hit, r) => {
-        fused.set(hit.chunk.id, (fused.get(hit.chunk.id) || 0) + 1 / (this.rrfK + r + 1));
-        byId.set(hit.chunk.id, hit.chunk);
-      });
-    }
-    return [...fused.keys()].sort((x, y) => fused.get(y) - fused.get(x)).slice(0, k)
-      .map((id) => ({ chunk: byId.get(id), score: fused.get(id) }));
+    return fuse(this.a.search(query, this.depth), this.b.search(query, this.depth),
+                { weight: this.weight, fusion: this.fusion, rrfK: this.rrfK, k });
   }
 }
 

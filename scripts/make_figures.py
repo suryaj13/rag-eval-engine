@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import sys
 import time
@@ -20,7 +21,11 @@ from matplotlib import animation
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from rageval.bm25 import BM25Index, HybridIndex, tokenize
+from rageval.chunking import chunk_text
+from rageval.embed import GloveEmbedder
 from rageval.evaluate import build_index, load_jsonl
+from rageval.index import InMemoryIndex
 from rageval.metrics import dedupe
 
 ASSETS, DATA = ROOT / "assets", ROOT / "data" / "squad-dev"
@@ -133,6 +138,100 @@ def fig_chunk_sweep(corpus, queries) -> dict:
     return sweep
 
 
+class _Cached:
+    """Serve precomputed top-100 lists so a fusion sweep doesn't re-run retrieval."""
+
+    def __init__(self, table: dict, i: int, name: str):
+        self.table, self.i, self.name = table, i, name
+
+    def search(self, q: str, k: int):
+        return self.table[q][self.i][:k]
+
+
+WEIGHTS = [0, .1, .2, .3, .4, .5, .6, .7, .8, .85, .9, .95, 1.0]
+
+
+def fusion_sweep(corpus, test, dev) -> dict:
+    bm, dn = BM25Index(), InMemoryIndex(GloveEmbedder())
+    for d in corpus:
+        ch = chunk_text(d["id"], d["text"], 400, 0)
+        bm.add(ch)
+        dn.add(ch)
+    out = {}
+    for split, qs in (("dev", dev), ("test", test)):
+        table = {q["query"]: (bm.search(q["query"], 100), dn.search(q["query"], 100)) for q in qs}
+        a, b = _Cached(table, 0, "bm25"), _Cached(table, 1, "glove-100")
+        for fusion in ("rrf", "score"):
+            vals = []
+            for w in WEIGHTS:
+                idx = HybridIndex(a, b, weight=w, fusion=fusion)
+                hit = sum(q["relevant"][0] in dedupe([h.chunk.doc_id for h in idx.search(q["query"], 50)])[:5]
+                          for q in qs)
+                vals.append(hit / len(qs))
+            out[f"{split}_{fusion}"] = vals
+    return out
+
+
+def fig_fusion(sw: dict) -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.4), sharey=True)
+    for ax, split, title_ in ((axes[0], "dev", "held-out dev set (tune here)"),
+                              (axes[1], "test", "test set (report here)")):
+        bm25 = sw[f"{split}_rrf"][-1]
+        ax.axhline(bm25, color=COLORS["bm25"], ls="--", lw=1.2)
+        ax.text(0.01, bm25 + 0.008, f"BM25 alone {bm25:.3f}", color=COLORS["bm25"], fontsize=10)
+        ax.plot(WEIGHTS, sw[f"{split}_rrf"], "o-", color="#d2a8ff", ms=4, lw=2, label="weighted RRF")
+        ax.plot(WEIGHTS, sw[f"{split}_score"], "o-", color="#f0883e", ms=4, lw=2,
+                label="normalized-score fusion")
+        best = max(range(len(WEIGHTS)), key=lambda i: sw[f"{split}_score"][i] if WEIGHTS[i] < 1 else -1)
+        ax.annotate(f"best mix {sw[f'{split}_score'][best]:.3f}", (WEIGHTS[best], sw[f"{split}_score"][best]),
+                    xytext=(-95, -42), textcoords="offset points", fontsize=10, color="#f0883e",
+                    arrowprops={"arrowstyle": "->", "color": "#f0883e"})
+        ax.set_title(title_, loc="left", fontsize=13, fontweight="bold")
+        ax.set_xlabel("weight on BM25  (0 = dense only, 1 = BM25 only)")
+        ax.grid(alpha=0.6)
+        ax.set_ylim(0.4, 0.96)
+    axes[0].set_ylabel("recall@5")
+    axes[0].legend(loc="lower right", frameon=False)
+    fig.suptitle("can hybrid beat BM25? tuned on held-out dev, no mix does; the test-set 'win' is noise",
+                 x=0.01, ha="left", fontsize=15, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(ASSETS / "fusion_sweep.png", dpi=160)
+    plt.close(fig)
+
+
+def fig_overlap(res: dict, queries, corpus) -> dict:
+    text = {d["id"]: set(tokenize(d["text"])) for d in corpus}
+    ov = []
+    for q in queries:
+        qt = set(tokenize(q["query"]))
+        ov.append(len(qt & text[q["relevant"][0]]) / max(len(qt), 1))
+    edges = [0, 0.4, 0.6, 0.8, 1.01]
+    labels = ["<40%", "40–60%", "60–80%", "80–100%"]
+    buckets = [[i for i, o in enumerate(ov) if lo <= o < hi] for lo, hi in itertools.pairwise(edges)]
+    out = {"bucket_sizes": [len(b) for b in buckets]}
+    fig, ax = plt.subplots(figsize=(12, 4.4))
+    w = 0.2
+    for j, spec in enumerate(res):
+        r = res[spec][0]
+        vals = [sum(r[i] is not None and r[i] <= 5 for i in b) / max(len(b), 1) for b in buckets]
+        out[spec] = vals
+        xs = [i + (j - 1.5) * w for i in range(len(buckets))]
+        ax.bar(xs, vals, w * 0.92, color=COLORS[spec], label=LABELS[spec])
+    ax.set_xticks(range(len(buckets)), [f"{lab}\n({len(b)} questions)" for lab, b in zip(labels, buckets)])
+    ax.set_ylim(0, 1.25)
+    ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
+    ax.set_ylabel("recall@5")
+    ax.set_xlabel("share of the question's words that appear in its gold passage")
+    ax.grid(axis="y", alpha=0.6)
+    ax.set_axisbelow(True)
+    title(ax, "why BM25 wins: SQuAD questions reuse the passage's words")
+    ax.legend(ncol=4, loc="upper left", frameon=False, fontsize=10.5)
+    fig.tight_layout()
+    fig.savefig(ASSETS / "overlap.png", dpi=160)
+    plt.close(fig)
+    return out
+
+
 def gif_terminal() -> None:
     """Replays the real CLI: runs `rageval eval` and animates its actual stdout."""
     import subprocess
@@ -206,6 +305,10 @@ def main() -> None:
     fig_ablation(res)
     fig_recall_curve(res)
     summary["chunk_sweep_recall@5"] = fig_chunk_sweep(corpus, queries)
+    sweep = fusion_sweep(corpus, queries, load_jsonl(DATA / "queries_dev.jsonl"))
+    fig_fusion(sweep)
+    summary["fusion_sweep_recall@5"] = {"weights": WEIGHTS, **sweep}
+    summary["overlap_recall@5"] = fig_overlap(res, queries, corpus)
     gif_terminal()
     banner(res, "banner.png", (12.8, 4.0))
     banner(res, "social_preview.png", (12.8, 6.4))

@@ -64,11 +64,22 @@ class BM25Index:
 
 
 class HybridIndex:
-    """Reciprocal rank fusion of two retrievers: score = sum 1 / (rrf_k + rank)."""
+    """Fuse two retrievers.
 
-    def __init__(self, a, b, rrf_k: int = 60, depth: int = 100):
+    fusion="rrf":   score = w * 1/(rrf_k + rank_a) + (1 - w) * 1/(rrf_k + rank_b)
+    fusion="score": min-max normalize each retriever's scores over its top `depth`, then
+                    score = w * norm_a + (1 - w) * norm_b (missing hits count as 0)
+    `weight` is the share given to retriever `a`; 0.5 is the classic unweighted fusion.
+    """
+
+    def __init__(self, a, b, rrf_k: int = 60, depth: int = 100, weight: float = 0.5,
+                 fusion: str = "rrf"):
+        if fusion not in ("rrf", "score"):
+            raise ValueError("fusion must be 'rrf' or 'score'")
         self.a, self.b, self.rrf_k, self.depth = a, b, rrf_k, depth
-        self.name = f"hybrid({a.name} + {b.name})"
+        self.weight, self.fusion = weight, fusion
+        tag = "" if (weight == 0.5 and fusion == "rrf") else f", {fusion} w={weight:g}"
+        self.name = f"hybrid({a.name} + {b.name}{tag})"
 
     def add(self, chunks: list[Chunk]) -> None:
         self.a.add(chunks)
@@ -80,9 +91,17 @@ class HybridIndex:
     def search(self, query: str, k: int = 10) -> list[Hit]:
         fused: dict[str, float] = {}
         by_id: dict[str, Chunk] = {}
-        for index in (self.a, self.b):
-            for rank, hit in enumerate(index.search(query, k=self.depth), start=1):
-                fused[hit.chunk.id] = fused.get(hit.chunk.id, 0.0) + 1.0 / (self.rrf_k + rank)
+        for index, w in ((self.a, self.weight), (self.b, 1.0 - self.weight)):
+            hits = index.search(query, k=self.depth)
+            if self.fusion == "score" and hits:
+                hi, lo = hits[0].score, hits[-1].score
+                span = (hi - lo) or 1.0
+            for rank, hit in enumerate(hits, start=1):
+                if self.fusion == "rrf":
+                    s = 2.0 * w / (self.rrf_k + rank)  # x2 keeps w=0.5 identical to plain RRF
+                else:
+                    s = w * (hit.score - lo) / span
+                fused[hit.chunk.id] = fused.get(hit.chunk.id, 0.0) + s
                 by_id[hit.chunk.id] = hit.chunk
         best = sorted(fused, key=lambda cid: -fused[cid])[:k]
         return [Hit(by_id[cid], fused[cid]) for cid in best]

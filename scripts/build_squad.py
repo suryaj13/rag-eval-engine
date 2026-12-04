@@ -40,9 +40,12 @@ def main() -> None:
 
     random.Random(a.seed).shuffle(questions)
     queries = questions[: a.n_queries]
+    dev = questions[a.n_queries: 2 * a.n_queries]  # disjoint held-out set for tuning knobs
     (OUT / "corpus.jsonl").write_text("\n".join(json.dumps(d) for d in corpus) + "\n")
     (OUT / "queries.jsonl").write_text("\n".join(json.dumps(q) for q in queries) + "\n")
-    print(f"{len(corpus)} passages, {len(questions)} questions, wrote {len(queries)} queries")
+    (OUT / "queries_dev.jsonl").write_text("\n".join(json.dumps(q) for q in dev) + "\n")
+    print(f"{len(corpus)} passages, {len(questions)} questions, wrote {len(queries)} test + "
+          f"{len(dev)} dev queries")
 
 
 if __name__ == "__main__":
