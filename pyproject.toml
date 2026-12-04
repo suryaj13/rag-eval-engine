@@ -1,0 +1,32 @@
+[project]
+name = "rag-eval-engine"
+version = "0.1.0"
+description = "RAG with retrieval evals built in: recall@k, MRR, nDCG, reranker ablations, and an MCP server."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Surya Jagarlamudi", email = "tosuryaj@gmail.com" }]
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+embed = ["sentence-transformers>=3.0"]
+mcp = ["mcp>=2.0"]
+pg = ["psycopg[binary]>=3.1", "pgvector>=0.3"]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+rageval = "rageval.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
