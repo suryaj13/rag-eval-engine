@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .bm25 import BM25Index, HybridIndex
 from .chunking import chunk_text
 from .embed import Embedder
 from .index import InMemoryIndex
@@ -41,15 +42,27 @@ def load_jsonl(path: str | Path) -> list[dict]:
     return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
-def build_index(corpus: list[dict], embedder: Embedder, size: int, overlap: int) -> InMemoryIndex:
-    index = InMemoryIndex(embedder)
+def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex:
+    """`bm25`, any embedder name, or `hybrid:<a>+<b>` (reciprocal rank fusion)."""
+    from .embed import get_embedder
+
+    if spec.startswith("hybrid:"):
+        a, b = spec.removeprefix("hybrid:").split("+")
+        return HybridIndex(make_index(a), make_index(b))
+    if spec == "bm25":
+        return BM25Index()
+    return InMemoryIndex(get_embedder(spec))
+
+
+def build_index(corpus: list[dict], embedder: Embedder | str, size: int, overlap: int):
+    index = make_index(embedder) if isinstance(embedder, str) else InMemoryIndex(embedder)
     for doc in corpus:
         index.add(chunk_text(doc["id"], doc["text"], size=size, overlap=overlap))
     return index
 
 
 def evaluate(
-    index: InMemoryIndex,
+    index: InMemoryIndex | BM25Index | HybridIndex,
     queries: list[dict],
     reranker: Reranker | None = None,
     candidates: int = 50,
@@ -72,7 +85,7 @@ def evaluate(
     latencies.sort()
     p50 = latencies[len(latencies) // 2] if latencies else 0.0
     return EvalResult(
-        config=f"{index.embedder.name} + {reranker.name}",
+        config=f"{index.name} + {reranker.name}",
         n_queries=len(queries),
         recall_at_5=r5 / n,
         recall_at_10=r10 / n,

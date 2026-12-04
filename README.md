@@ -1,26 +1,50 @@
-# rag-eval-engine
+![rag-eval-engine](assets/banner.png)
 
 ![ci](https://github.com/suryaj13/rag-eval-engine/actions/workflows/ci.yml/badge.svg)
+![python](https://img.shields.io/badge/python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white)
+![mcp](https://img.shields.io/badge/MCP-server-d2a8ff)
+![license](https://img.shields.io/badge/license-MIT-3fb950)
 
 **RAG you can measure.** Most RAG demos never check whether retrieval works. This one ships with the eval harness first: recall@k, MRR, nDCG, latency, and reranker ablations, plus an MCP server so Claude or Cursor can query the index directly.
 
 ## results
 
-Sample set (8 docs, 8 labeled queries), doc-level scoring:
+**Benchmark:** SQuAD v1.1 dev as passage retrieval. That's 2,067 Wikipedia passages and 1,000 sampled questions, each labeled with the passage a human wrote it about. Scoring is at the passage level, and everything runs on CPU.
 
-| config | recall@5 | recall@10 | MRR | nDCG@10 | p50 latency (ms) |
+![ablation](assets/ablation.png)
+
+| retriever | recall@5 | recall@10 | MRR | nDCG@10 | p50 latency (ms) |
 |---|---|---|---|---|---|
-| hashing-512 + none (lexical baseline) | 1.000 | 1.000 | 0.917 | 0.938 | <1 |
-| all-MiniLM-L6-v2 + none | _todo_ | | | | |
-| all-MiniLM-L6-v2 + ms-marco cross-encoder | _todo_ | | | | |
+| hashed bag-of-words (512) | 0.385 | 0.439 | 0.297 | 0.324 | 0.2 |
+| GloVe-100 dense, mean-pooled | 0.496 | 0.592 | 0.365 | 0.411 | 0.1 |
+| **BM25** | **0.908** | **0.942** | **0.829** | **0.855** | 0.3 |
+| hybrid RRF (BM25 + GloVe) | 0.750 | 0.842 | 0.615 | 0.664 | 0.5 |
 
-> the sample set is a smoke test. real numbers come from the large labeled set on the roadmap.
+<p align="center"><img src="assets/demo.gif" width="760" alt="rageval eval run"></p>
+
+**What the numbers say:**
+
+- **BM25 wins by a lot.** SQuAD annotators wrote their questions while looking at the passage, so the questions reuse its exact words. That's lexical overlap BM25 is built to exploit, and it's a known bias of this dataset.
+- **A naive hybrid can be worse than its best part.** Equal-weight reciprocal rank fusion lets the weaker retriever pull good BM25 hits down: recall@1 drops from 0.76 to 0.50. Hybrid only helps when both retrievers are decent, or when the fusion is weighted.
+- **Retrieve deep enough.** Hybrid catches up to BM25 at about k=50. That's the trade-off you buy with a reranker.
+
+![recall at k](assets/recall_at_k.png)
+
+**Chunk size matters, and differently per retriever.** BM25 gets better as chunks grow (0.86 → 0.91 recall@5). Mean-pooled GloVe only improves at 25-word chunks, where the average isn't washed out.
+
+![chunk sweep](assets/chunk_sweep.png)
+
+> the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`.
 
 ## quickstart
 
 ```bash
 pip install -e ".[dev]"
-rageval eval --chunk-size 50 --overlap 10                       # lexical baseline
+rageval eval --chunk-size 50 --overlap 10                       # smoke test
+python scripts/build_squad.py && bash scripts/download_glove.sh
+rageval eval --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queries.jsonl \
+             --chunk-size 400 --overlap 0 \
+             --retrievers hashing-512 glove-100 bm25 hybrid:bm25+glove-100   # SQuAD benchmark
 pip install -e ".[embed]"
 rageval eval --embedders hashing-512 sentence-transformers/all-MiniLM-L6-v2 \
              --rerankers none cross-encoder/ms-marco-MiniLM-L-6-v2       # full ablation
@@ -37,16 +61,24 @@ Tools: `search(query, k)` and `stats()`.
 
 ## how it works
 
-```
-docs -> chunk (size/overlap) -> embed -> index --top-50--> rerank -> top-k
-                                                    |
-                         labeled queries ---> metrics: recall@k · MRR · nDCG · p50 latency
+```mermaid
+flowchart LR
+    D[docs] --> C[chunk<br/>size / overlap]
+    C --> B[BM25<br/>inverted index]
+    C --> E[embed<br/>hashing · GloVe · MiniLM] --> V[(vector index)]
+    B --> F{RRF fusion}
+    V --> F
+    F --> R[rerank<br/>none · cross-encoder] --> K[top-k]
+    Q[labeled queries] --> M[metrics<br/>recall@k · MRR · nDCG · p50]
+    K --> M
+    K --> MCP[MCP server<br/>search · stats]
 ```
 
 | module | job |
 |---|---|
 | `chunking.py` | overlapping word windows, chunk ids `doc#n` |
-| `embed.py` | hashing baseline (no download) + sentence-transformers |
+| `embed.py` | hashing baseline (no download), GloVe mean-pooling, sentence-transformers |
+| `bm25.py` | Okapi BM25 inverted index + hybrid reciprocal rank fusion |
 | `index.py` | in-memory cosine search (pgvector next) |
 | `rerank.py` | none / cross-encoder |
 | `metrics.py` | recall@k, MRR, nDCG@k |
@@ -55,10 +87,13 @@ docs -> chunk (size/overlap) -> embed -> index --top-50--> rerank -> top-k
 
 ## roadmap
 
-- [ ] 200+ query labeled set on a real corpus (course notes or docs)
+- [x] 1,000-query labeled benchmark on a real corpus (SQuAD v1.1 dev)
+- [x] BM25 + hybrid retrieval (reciprocal rank fusion)
+- [x] chunk size sweep chart
+- [ ] MiniLM + cross-encoder rows (needs a Hugging Face download)
+- [ ] weighted RRF, so a weak retriever can't drag the strong one down
+- [ ] a harder benchmark with less lexical overlap (Natural Questions or BEIR)
 - [ ] pgvector backend + HNSW vs exact recall comparison
-- [ ] BM25 + hybrid retrieval (reciprocal rank fusion)
-- [ ] chunk size sweep chart
 - [ ] answer-level evals (faithfulness) on top of retrieval evals
 - [ ] HTTP transport for the MCP server
 
