@@ -1,8 +1,8 @@
-// node docs/parity.js -> benchmark numbers computed by the JS port on docs/data/
+// node web/parity/parity.js -> benchmark numbers computed by the JS port on web/public/data/
 import { readFileSync } from "node:fs";
-import { BM25Index, GloveEmbedder, HybridIndex, VectorIndex, buildIndex, rankOf, summarize } from "./engine.js";
+import { BM25Index, GloveEmbedder, HybridIndex, VectorIndex, buildIndex, rankOf, summarize } from "../src/engine/engine.js";
 
-const load = (f) => readFileSync(new URL(`./data/${f}`, import.meta.url));
+const load = (f) => readFileSync(new URL(`../public/data/${f}`, import.meta.url));
 const corpus = JSON.parse(load("corpus.json"));
 const queries = JSON.parse(load("queries.json"));
 const raw = load("glove_vecs.f16");

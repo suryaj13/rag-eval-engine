@@ -1,7 +1,7 @@
 """Export the SQuAD benchmark + GloVe vectors in compact form for the browser playground.
 
     python scripts/build_squad.py && bash scripts/download_glove.sh
-    python scripts/build_web_data.py      # writes docs/data/
+    python scripts/build_web_data.py      # writes web/public/data/
 
 GloVe is cut down to the words that appear in the corpus or in any SQuAD dev question
 (~24K words) and stored as float16, so the page loads ~5 MB instead of 128 MB.
@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from rageval.embed import GloveEmbedder
 from rageval.evaluate import load_jsonl
 
-DATA, OUT = ROOT / "data" / "squad-dev", ROOT / "docs" / "data"
+DATA, OUT = ROOT / "data" / "squad-dev", ROOT / "web" / "public" / "data"
 _TOKEN = re.compile(r"[a-z0-9]+")
 
 
