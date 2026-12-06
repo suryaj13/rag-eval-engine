@@ -5,7 +5,7 @@
 ![mcp](https://img.shields.io/badge/MCP-server-d2a8ff)
 ![license](https://img.shields.io/badge/license-MIT-3fb950)
 
-### ▶ [try it live: search 2,067 Wikipedia passages with BM25 vs dense vs hybrid, side by side](https://suryaj13.github.io/rag-eval-engine/)
+### ▶ [try it live: ask a question and see where BM25, dense and hybrid each rank the labelled answer](https://suryaj13.github.io/rag-eval-engine/)
 
 **RAG you can measure.** Most RAG demos never check whether retrieval works. This one ships with the eval harness first: recall@k, MRR, nDCG, latency, and reranker ablations, plus an MCP server so Claude or Cursor can query the index directly.
 
@@ -94,7 +94,18 @@ flowchart LR
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `evaluate.py` | runs a config over labeled queries, reports a table row |
 | `mcp_server.py` | exposes search over MCP |
-| `docs/` | the [live playground](https://suryaj13.github.io/rag-eval-engine/): a JS port that runs the benchmark in your browser, parity-tested against the Python |
+| `web/` | the [live site](https://suryaj13.github.io/rag-eval-engine/): `web/src/engine/` is a JS port that runs the benchmark in your browser, parity-tested against the Python; the React app around it is built to `docs/` |
+
+## the demo site
+
+```bash
+cd web
+npm install
+npm run dev      # local dev server
+npm run build    # writes the static site to ../docs, which GitHub Pages serves
+```
+
+Three views: **Search** (one question, three ranked lists, and a rank ladder showing where each retriever put the labelled answer), **Benchmark** (the published numbers, re-runnable on all 1,000 questions in the tab, with the fusion sweep and lexical-overlap charts drawn from `assets/results.json`) and **Your docs** (chunk and search pasted text locally). The built site in `docs/` is committed, so rebuild before pushing a change to `web/`. UI components are vendored as source under `web/src`: [BoardUI](https://www.boardui.com) (controls and design tokens, MIT), [React Bits](https://reactbits.dev) (count-up) and [affectUI](https://www.affectui.com) (number ticker, MIT). Their licence files sit next to the code. Type is IBM Plex and Source Serif 4 (OFL).
 
 ## roadmap
 
