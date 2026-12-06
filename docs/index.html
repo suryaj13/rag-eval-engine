@@ -1,138 +1,17 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22><rect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%23047857%22/><circle cx=%228%22 cy=%228%22 r=%223%22 fill=%22%23fde68a%22/></svg>">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22><rect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%23d2a8ff%22/></svg>">
-<title>rag-eval-engine · retrieval playground</title>
-<meta name="description" content="Search 2,067 Wikipedia passages with BM25, GloVe and hybrid retrieval side by side, and run a 1,000-question retrieval eval in your browser.">
-<meta property="og:title" content="rag-eval-engine · retrieval playground">
-<meta property="og:description" content="BM25 vs dense vs hybrid, side by side, with a live 1,000-question eval.">
+<title>rag-eval-engine · three retrievers, one question, a labelled answer</title>
+<meta name="description" content="BM25 vs dense vs hybrid retrieval on 1,000 SQuAD questions with human-labelled gold passages. Search it, or run the whole eval in your browser.">
+<meta property="og:title" content="rag-eval-engine · which retriever actually finds the answer?">
+<meta property="og:description" content="BM25 vs dense vs hybrid on 1,000 SQuAD questions with gold passages. Runs entirely in your browser.">
 <meta property="og:image" content="https://raw.githubusercontent.com/suryaj13/rag-eval-engine/main/assets/social_preview.png">
 <meta name="twitter:card" content="summary_large_image">
-<style>
-  :root { --bg:#0d1117; --panel:#161b22; --panel2:#1c2129; --line:#30363d; --fg:#e6edf3; --muted:#8b949e;
-          --green:#3fb950; --blue:#58a6ff; --purple:#d2a8ff; --orange:#f0883e; --red:#f85149; --yellow:#e3b341;
-          --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.55 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
-  a { color:var(--blue); text-decoration:none; }
-  header { padding:22px 28px 8px; display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 18px; }
-  header h1 { margin:0; font-size:26px; letter-spacing:-.02em; }
-  header .tag { color:var(--muted); font-size:15px; }
-  header .links { margin-left:auto; display:flex; gap:14px; font-size:13px; }
-  .wrap { padding:0 28px 28px; max-width:1400px; }
-  @media (max-width:800px) { .wrap, header { padding-left:14px; padding-right:14px; } }
-  .note { color:var(--muted); font-size:13px; margin:0 0 14px; max-width:1000px; }
-  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:18px; }
-  .tabs button { background:none; border:0; color:var(--muted); font:inherit; font-weight:600; padding:10px 14px; cursor:pointer; border-bottom:2px solid transparent; }
-  .tabs button.on { color:var(--fg); border-color:var(--orange); }
-  .pane { display:none; } .pane.on { display:block; }
-  .bar { display:flex; gap:8px; flex-wrap:wrap; }
-  .bar input[type=text] { flex:1; min-width:240px; background:var(--panel); border:1px solid var(--line); color:var(--fg); border-radius:10px; padding:12px 14px; font:inherit; font-size:15px; outline:none; }
-  .bar input[type=text]:focus { border-color:var(--blue); }
-  .btn { padding:10px 16px; border-radius:10px; border:1px solid var(--line); background:var(--panel2); color:var(--fg); font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
-  .btn.primary { background:var(--green); border-color:var(--green); color:#04130a; }
-  .btn:disabled { opacity:.5; cursor:default; }
-  .chips { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 16px; }
-  .chip { font-size:12.5px; padding:4px 10px; border:1px solid var(--line); border-radius:999px; color:var(--muted); cursor:pointer; background:var(--panel); }
-  .chip:hover { color:var(--fg); border-color:var(--muted); }
-  .cols { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:14px; }
-  @media (max-width:1000px) { .cols { grid-template-columns:1fr; } }
-  .col h3 { margin:0 0 8px; font-size:13px; letter-spacing:.04em; text-transform:uppercase; display:flex; align-items:center; gap:8px; }
-  .col h3 .dot { width:9px; height:9px; border-radius:50%; }
-  .badge { margin-left:auto; font:500 11.5px var(--mono); padding:2px 8px; border-radius:999px; background:var(--panel2); color:var(--muted); text-transform:none; letter-spacing:0; }
-  .badge.hit { background:#12261a; color:var(--green); } .badge.miss { background:#2a1214; color:var(--red); }
-  .hit-card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
-  .hit-card.gold { border-color:#2ea043; box-shadow: inset 3px 0 0 var(--green); }
-  .hit-card .meta { display:flex; gap:8px; font-size:12px; color:var(--muted); font-family:var(--mono); margin-bottom:4px; }
-  .hit-card .meta .t { color:var(--fg); font-family:inherit; font-weight:600; font:600 13px Inter, system-ui, sans-serif; }
-  .hit-card .meta .g { color:var(--green); margin-left:auto; }
-  .hit-card p { margin:0; font-size:13px; color:#c9d1d9; }
-  mark { background:#e3b34133; color:var(--yellow); border-radius:3px; padding:0 2px; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; }
-  table { border-collapse:collapse; width:100%; font-family:var(--mono); font-size:13px; }
-  th, td { text-align:right; padding:7px 10px; border-bottom:1px solid var(--line); }
-  th:first-child, td:first-child { text-align:left; font-family:Inter, system-ui, sans-serif; }
-  th { color:var(--muted); font-weight:500; font-size:12px; }
-  td.best { color:var(--green); font-weight:700; }
-  .prog { height:6px; background:var(--panel2); border-radius:99px; overflow:hidden; margin:12px 0; }
-  .prog div { height:100%; width:0; background:var(--blue); transition:width .1s; }
-  .two { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:16px; margin-top:16px; }
-  @media (max-width:1000px) { .two { grid-template-columns:1fr; } }
-  canvas { width:100%; display:block; }
-  .misses div { font-size:13px; padding:6px 0; border-bottom:1px solid var(--line); cursor:pointer; color:#c9d1d9; }
-  .misses div:hover { color:var(--blue); }
-  .misses span { font-family:var(--mono); color:var(--red); font-size:12px; margin-right:8px; }
-  textarea { width:100%; min-height:170px; background:var(--panel); border:1px solid var(--line); color:var(--fg); border-radius:10px; padding:12px; font:13px/1.5 var(--mono); resize:vertical; }
-  .row { display:flex; gap:18px; align-items:center; flex-wrap:wrap; margin:10px 0; font-size:13px; color:var(--muted); }
-  .row b { color:var(--blue); font-family:var(--mono); font-weight:500; }
-  #loading { color:var(--muted); font-family:var(--mono); font-size:13px; }
-  .k { color:var(--muted); font-size:12px; }
-  .mix { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13px; color:var(--muted); margin:0 0 14px; }
-  .mix select { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:5px 8px; font:inherit; font-size:12.5px; }
-  .mix input[type=range] { width:160px; accent-color:var(--purple); }
-  .mix b { color:var(--purple); font-family:var(--mono); font-weight:500; }
-</style>
+  <script type="module" crossorigin src="./assets/app.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index.css">
 </head>
-<body>
-<header>
-  <h1>rag-eval-engine</h1>
-  <span class="tag">retrieval playground · BM25 vs dense vs hybrid</span>
-  <span class="links"><a href="https://github.com/suryaj13/rag-eval-engine">GitHub ↗</a><a href="https://github.com/suryaj13/rag-eval-engine#results">results</a></span>
-</header>
-<div class="wrap">
-  <p class="note">Ask a question about any of the 48 Wikipedia articles in the SQuAD v1.1 dev set (2,067 passages: Super Bowl 50, Nikola Tesla, the Amazon rainforest, the Normans…) and watch three retrievers disagree. Benchmark questions have a human-labeled gold passage, so you can see which retriever actually found it. Everything runs in your browser on a JS port of the Python engine, and CI checks that it reproduces the published numbers.</p>
-  <div class="tabs">
-    <button data-t="search" class="on">search</button>
-    <button data-t="bench">benchmark (1,000 questions)</button>
-    <button data-t="own">your docs</button>
-  </div>
-
-  <section class="pane on" id="p-search">
-    <div class="bar">
-      <input type="text" id="q" placeholder="e.g. which team won super bowl 50?" autocomplete="off">
-      <button class="btn primary" id="go">search</button>
-      <button class="btn" id="rand">🎲 random benchmark question</button>
-    </div>
-    <div class="chips" id="chips"></div>
-    <div class="mix"><span>hybrid mix:</span>
-      <select id="fusion"><option value="rrf">reciprocal rank fusion</option><option value="score">normalized-score fusion</option></select>
-      <span>dense</span><input type="range" id="w" min="0" max="1" step="0.05" value="0.5"><span>BM25</span><b id="v-w">0.50</b>
-    </div>
-    <div id="loading">loading 2,067 passages + GloVe vectors…</div>
-    <div class="cols" id="results"></div>
-  </section>
-
-  <section class="pane" id="p-bench">
-    <div class="bar"><button class="btn primary" id="runb">▶ run the eval in your browser</button><span class="k" id="bstat" style="align-self:center"></span></div>
-    <div class="prog"><div id="bprog"></div></div>
-    <div class="mix" id="bmix" style="display:none"><span>re-score hybrid instantly:</span>
-      <select id="bfusion"><option value="rrf">reciprocal rank fusion</option><option value="score">normalized-score fusion</option></select>
-      <span>dense</span><input type="range" id="bw" min="0" max="1" step="0.05" value="0.5"><span>BM25</span><b id="v-bw">0.50</b>
-      <span class="k">On a held-out dev set no mix beats BM25 alone (0.931 vs best 0.924), so the README tunes there and reports here.</span>
-    </div>
-    <div class="card"><table id="btab"><thead><tr><th>retriever</th><th>recall@1</th><th>recall@5</th><th>recall@10</th><th>MRR</th><th>nDCG@10</th><th>ms / query</th></tr></thead><tbody></tbody></table></div>
-    <div class="two">
-      <div class="card"><div class="k" style="margin-bottom:6px">recall@k: share of questions whose gold passage is in the top k</div><canvas id="curve" height="260"></canvas></div>
-      <div class="card"><div class="k" style="margin-bottom:6px">BM25 misses (gold not in top 5). Click one to inspect it in search.</div><div class="misses" id="misses"></div></div>
-    </div>
-  </section>
-
-  <section class="pane" id="p-own">
-    <p class="note">Paste your own notes or docs (separate documents with a blank line) or drop in .txt / .md files. They get chunked and indexed right here and never leave your browser. GloVe only knows the ~22K words of the SQuAD vocab, so BM25 is the fair comparison on your text.</p>
-    <textarea id="owntext" placeholder="paste documents here…"></textarea>
-    <div class="row">
-      <input type="file" id="files" accept=".txt,.md,.markdown,.csv,.json" multiple>
-      <span>chunk size <b id="v-cs">80</b> words <input type="range" id="cs" min="20" max="400" step="10" value="80"></span>
-      <span>overlap <b id="v-ov">20</b> <input type="range" id="ov" min="0" max="100" step="5" value="20"></span>
-      <button class="btn" id="build">index it</button>
-      <span id="ownstat"></span>
-    </div>
-    <div class="bar"><input type="text" id="oq" placeholder="search your docs…" autocomplete="off"><button class="btn primary" id="ogo">search</button></div>
-    <div class="cols" id="oresults" style="margin-top:14px"></div>
-  </section>
-</div>
-<script type="module" src="app.js"></script>
-</body>
+<body><div id="root"></div></body>
 </html>
