@@ -7,6 +7,8 @@
 
 ### ▶ [try it live: ask a question and see where BM25, dense and hybrid each rank the labelled answer](https://suryaj13.github.io/rag-eval-engine/)
 
+[![search: a rank ladder shows where each retriever put the human-labelled passage](assets/search.png)](https://suryaj13.github.io/rag-eval-engine/)
+
 **RAG you can measure.** Most RAG demos never check whether retrieval works. This one ships with the eval harness first: recall@k, MRR, nDCG, latency, and reranker ablations, plus an MCP server so Claude or Cursor can query the index directly.
 
 ## results
