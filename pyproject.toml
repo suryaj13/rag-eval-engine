@@ -12,7 +12,7 @@ dependencies = ["numpy>=1.26"]
 embed = ["sentence-transformers>=3.0"]
 mcp = ["mcp>=2.0"]
 pg = ["psycopg[binary]>=3.1", "pgvector>=0.3"]
-dev = ["pytest>=8", "ruff>=0.5"]
+dev = ["pytest>=8", "ruff>=0.5", "mcp>=2.0"]  # mcp: the server tests run in CI
 viz = ["matplotlib>=3.8", "pillow>=10"]
 
 [project.scripts]
