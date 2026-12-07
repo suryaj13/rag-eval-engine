@@ -48,6 +48,31 @@
 
 > the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`.
 
+## a second benchmark where BM25 does not win: poker heuristics
+
+SQuAD flatters lexical search because the questions were written from the passages. The second set
+here has the opposite property. It comes from
+[poker-hand-reviewer](https://github.com/suryaj13/poker-hand-reviewer): the corpus is its 32
+heuristic cards, each query is a plain-language description of a river spot, and the labels say
+which cards are about that spot. The labels are not hand-written; they come from a structured test
+per card over the facts of the spot. A spot description and the rule that applies to it share few
+words ("checks the turn then bets the river" vs "a river bet after a checked turn has more bluffs").
+
+| retriever | recall@5 | recall@10 | MRR | nDCG@10 |
+|---|---|---|---|---|
+| hashed bag-of-words (512) | 0.141 | 0.281 | 0.297 | 0.207 |
+| BM25 | 0.231 | 0.431 | 0.524 | 0.351 |
+
+200 queries, 32 cards, 5.8 relevant cards per query on average. BM25 goes from 0.908 recall@5 on
+SQuAD to 0.231 here. That gap is why the reviewer matches on structure first and uses text search
+only to order what is left, and it is the set a sentence-embedding model or a reranker has to prove
+itself on next.
+
+```bash
+rageval eval --corpus data/poker-heuristics/corpus.jsonl --queries data/poker-heuristics/queries.jsonl \
+             --chunk-size 400 --overlap 0 --retrievers hashing-512 bm25
+```
+
 ## quickstart
 
 ```bash
