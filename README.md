@@ -66,10 +66,23 @@ rageval eval --embedders hashing-512 sentence-transformers/all-MiniLM-L6-v2 \
 
 ```bash
 pip install -e ".[mcp]"
+# stdio: your MCP client launches the process
 RAGEVAL_CORPUS=data/sample/corpus.jsonl python -m rageval.mcp_server
+# Streamable HTTP: one long-lived server at http://127.0.0.1:8000/mcp, many clients
+python -m rageval.mcp_server --transport http --port 8000 --retriever bm25
 ```
 
-Tools: `search(query, k)` and `stats()`.
+Tools: `search(query, k)` (k from 1 to 50) and `stats()`. Over HTTP there is also a plain `GET /healthz`. `--retriever` takes anything the eval harness does (`bm25`, an embedder name, `hybrid:<a>+<b>`). The server has no auth, so it binds loopback only and refuses `--host 0.0.0.0` unless you pass `--allow-remote`. `--stateless` drops per-client sessions so it can sit behind a load balancer.
+
+**What the protocol costs.** `scripts/bench_mcp.py` times the same BM25 `search` (k=5, 5 short queries cycled, 500 calls after 20 warmup) three ways on the SQuAD corpus (2,076 chunks at 400 words). Three runs on a 2-vCPU Xeon @ 2.3 GHz cloud container, CPU only, Python 3.13:
+
+| path | p50 latency (ms) |
+|---|---|
+| `index.search()` directly | 0.02 |
+| MCP client, in-process (JSON-RPC, no network) | 0.43 – 0.46 |
+| MCP client over Streamable HTTP, loopback, one session | 2.7 – 3.4 |
+
+So on this corpus the retrieval itself is a rounding error: the protocol and the HTTP hop are ~99% of a tool call. That's fine next to an LLM turn, but it's why you reuse one session instead of reconnecting per call.
 
 ## how it works
 
@@ -95,7 +108,7 @@ flowchart LR
 | `rerank.py` | none / cross-encoder |
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `evaluate.py` | runs a config over labeled queries, reports a table row |
-| `mcp_server.py` | exposes search over MCP |
+| `mcp_server.py` | exposes search over MCP, stdio or Streamable HTTP |
 | `web/` | the [live site](https://suryaj13.github.io/rag-eval-engine/): `web/src/engine/` is a JS port that runs the benchmark in your browser, parity-tested against the Python; the React app around it is built to `docs/` |
 
 ## the demo site
@@ -119,6 +132,6 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [ ] a harder benchmark with less lexical overlap (Natural Questions or BEIR)
 - [ ] pgvector backend + HNSW vs exact recall comparison
 - [ ] answer-level evals (faithfulness) on top of retrieval evals
-- [ ] HTTP transport for the MCP server
+- [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 
 MIT licensed.
