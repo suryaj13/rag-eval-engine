@@ -10,6 +10,7 @@ from pathlib import Path
 from .bm25 import BM25Index, HybridIndex
 from .chunking import chunk_text
 from .embed import Embedder
+from .hnsw import HNSWIndex
 from .index import InMemoryIndex
 from .metrics import dedupe, mrr, ndcg_at_k, recall_at_k
 from .rerank import NoopReranker, Reranker
@@ -42,10 +43,16 @@ def load_jsonl(path: str | Path) -> list[dict]:
     return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
-def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex:
-    """`bm25`, any embedder name, or `hybrid:<a>+<b>` (reciprocal rank fusion)."""
+def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex | HNSWIndex:
+    """`bm25`, any embedder name, `hnsw:<embedder>` (approximate search over that embedder,
+    default HNSW params), or `hybrid:<a>+<b>` (reciprocal rank fusion)."""
     from .embed import get_embedder
 
+    if spec.startswith("hnsw:"):
+        inner = spec.removeprefix("hnsw:")
+        if not inner or inner == "bm25" or ":" in inner:
+            raise ValueError(f"hnsw needs a dense embedder name, got {inner!r}")
+        return HNSWIndex(get_embedder(inner))
     if spec.startswith("hybrid:"):
         a, b = spec.removeprefix("hybrid:").split("+")
         return HybridIndex(make_index(a), make_index(b))
@@ -62,7 +69,7 @@ def build_index(corpus: list[dict], embedder: Embedder | str, size: int, overlap
 
 
 def evaluate(
-    index: InMemoryIndex | BM25Index | HybridIndex,
+    index: InMemoryIndex | BM25Index | HybridIndex | HNSWIndex,
     queries: list[dict],
     reranker: Reranker | None = None,
     candidates: int = 50,
