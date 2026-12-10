@@ -1,4 +1,4 @@
-"""Vector indexes. In-memory cosine search now; pgvector backend on the roadmap."""
+"""Exact in-memory cosine search. `hnsw.py` has the approximate (HNSW) index."""
 
 from __future__ import annotations
 
