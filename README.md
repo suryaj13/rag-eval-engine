@@ -46,7 +46,24 @@
 
 ![chunk sweep](assets/chunk_sweep.png)
 
-> the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`.
+**HNSW vs exact search.** `hnsw.py` is an HNSW graph index written from scratch (the algorithm pgvector, FAISS and hnswlib use): M=16, ef_construction=64, neighbour-selection heuristic, seed 0. `scripts/bench_hnsw.py` compares it with exact cosine search on the same 2,076 SQuAD chunks (400 words) and 1,000 test questions, CPU only (2-vCPU Xeon @ 2.1 GHz cloud container, Python 3.13). "ANN recall@10" is overlap with the exact top-10; recall@5 and MRR@10 are against the human labels. Recall columns are deterministic; latency includes embedding the query.
+
+| embedder | search | ef | ANN recall@10 | recall@5 | MRR@10 | vectors scored / query | p50 latency (ms) |
+|---|---|---|---|---|---|---|---|
+| GloVe-100 | exact | - | 1.000 | 0.496 | 0.355 | 2,076 | 0.05 |
+| GloVe-100 | HNSW | 10 | 0.898 | 0.470 | 0.340 | 130 | 0.15 |
+| GloVe-100 | HNSW | 40 | 0.992 | 0.496 | 0.355 | 289 | 0.31 – 0.32 |
+| GloVe-100 | HNSW | 160 | 1.000 | 0.496 | 0.355 | 712 | 0.89 – 0.94 |
+| hashed BoW-512 | exact | - | 1.000 | 0.385 | 0.288 | 2,076 | 0.25 |
+| hashed BoW-512 | HNSW | 10 | 0.537 | 0.213 | 0.164 | 153 | 0.19 |
+| hashed BoW-512 | HNSW | 40 | 0.773 | 0.287 | 0.219 | 344 | 0.45 |
+| hashed BoW-512 | HNSW | 160 | 0.925 | 0.350 | 0.264 | 806 | 1.17 |
+
+- **On dense vectors the approximation is nearly free.** At ef=40 GloVe keeps 99.2% of the exact top-10 and the eval result does not move (0.496 recall@5 either way), while scoring 14% of the corpus.
+- **On sparse bag-of-words vectors it falls apart.** Hashed BoW vectors are mostly near-orthogonal, so the graph has few useful "closer" steps to follow: even ef=160 only reaches 0.925 and costs 3.5 points of recall@5. An ANN index should be checked against exact search for *your* embedding, not assumed lossless.
+- **At 2k chunks, brute force wins on latency.** One numpy matmul over 2,076 vectors beats a Python graph walk. HNSW pays off when the corpus is large enough that scoring every vector costs more than the walk, which this benchmark does not reach; that's what the pgvector backend is for.
+
+> the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`, and the HNSW table with `python scripts/bench_hnsw.py`.
 
 ## quickstart
 
@@ -104,7 +121,8 @@ flowchart LR
 | `chunking.py` | overlapping word windows, chunk ids `doc#n` |
 | `embed.py` | hashing baseline (no download), GloVe mean-pooling, sentence-transformers |
 | `bm25.py` | Okapi BM25 inverted index + hybrid reciprocal rank fusion |
-| `index.py` | in-memory cosine search (pgvector next) |
+| `index.py` | in-memory exact cosine search |
+| `hnsw.py` | HNSW approximate search from scratch (`--retrievers hnsw:glove-100`) |
 | `rerank.py` | none / cross-encoder |
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `evaluate.py` | runs a config over labeled queries, reports a table row |
@@ -131,6 +149,7 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [x] weighted RRF + normalized-score fusion, tuned on a held-out dev set
 - [ ] a harder benchmark with less lexical overlap (Natural Questions or BEIR)
 - [ ] pgvector backend + HNSW vs exact recall comparison
+  - done: HNSW index from scratch and an ef sweep against exact search on SQuAD (`scripts/bench_hnsw.py`); still to do: the pgvector backend
 - [ ] answer-level evals (faithfulness) on top of retrieval evals
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 
