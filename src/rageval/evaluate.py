@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,9 +46,21 @@ def load_jsonl(path: str | Path) -> list[dict]:
 
 def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex | HNSWIndex:
     """`bm25`, any embedder name, `hnsw:<embedder>` (approximate search over that embedder,
-    default HNSW params), or `hybrid:<a>+<b>` (reciprocal rank fusion)."""
+    default HNSW params), `pgvector:<embedder>` / `pgvector-exact:<embedder>` (Postgres +
+    pgvector with or without an HNSW index; needs `RAGEVAL_PG_DSN`), or `hybrid:<a>+<b>`
+    (reciprocal rank fusion)."""
     from .embed import get_embedder
 
+    for prefix, mode in (("pgvector:", "hnsw"), ("pgvector-exact:", "exact")):
+        if spec.startswith(prefix):
+            inner = spec.removeprefix(prefix)
+            if not inner or inner == "bm25" or ":" in inner:
+                raise ValueError(f"pgvector needs a dense embedder name, got {inner!r}")
+            from .pgvector_index import PgVectorIndex
+
+            # One table per (mode, embedder) so two pgvector retrievers in a run don't collide.
+            table = "rageval_" + re.sub(r"[^a-z0-9]+", "_", f"{mode}_{inner}".lower())[:50]
+            return PgVectorIndex(get_embedder(inner), table=table, mode=mode)
     if spec.startswith("hnsw:"):
         inner = spec.removeprefix("hnsw:")
         if not inner or inner == "bm25" or ":" in inner:
