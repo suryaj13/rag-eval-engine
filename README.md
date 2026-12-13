@@ -63,7 +63,24 @@
 - **On sparse bag-of-words vectors it falls apart.** Hashed BoW vectors are mostly near-orthogonal, so the graph has few useful "closer" steps to follow: even ef=160 only reaches 0.925 and costs 3.5 points of recall@5. An ANN index should be checked against exact search for *your* embedding, not assumed lossless.
 - **At 2k chunks, brute force wins on latency.** One numpy matmul over 2,076 vectors beats a Python graph walk. HNSW pays off when the corpus is large enough that scoring every vector costs more than the walk, which this benchmark does not reach; that's what the pgvector backend is for.
 
-> the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`, and the HNSW table with `python scripts/bench_hnsw.py`.
+**The same comparison inside Postgres.** `pgvector_index.py` stores the chunks in a Postgres table with a `vector(dim)` column and an HNSW index (`vector_cosine_ops`, M=16, ef_construction=64); exact search is the same table with index scans turned off for the query, so Postgres scores every row. `scripts/bench_pgvector.py` runs the same 2,076 chunks and 1,000 test questions on Postgres 16 + pgvector 0.6.0 over local TCP, CPU only (2-vCPU Xeon @ 2.3 GHz cloud container, Python 3.13). pgvector does not take a seed for its graph, so the table gives the range over three full runs. Latency includes embedding the query and the round trip to Postgres.
+
+| embedder | search | `hnsw.ef_search` | ANN recall@10 | recall@5 | MRR@10 | p50 latency (ms) |
+|---|---|---|---|---|---|---|
+| GloVe-100 | exact (seq scan) | - | 1.000 | 0.496 | 0.355 | 0.96 – 1.06 |
+| GloVe-100 | HNSW | 10 | 0.950 – 0.955 | 0.481 – 0.484 | 0.342 – 0.343 | 0.39 – 0.43 |
+| GloVe-100 | HNSW | 40 | 0.997 | 0.496 – 0.497 | 0.354 – 0.355 | 0.47 – 0.51 |
+| GloVe-100 | HNSW | 160 | 1.000 | 0.496 | 0.355 | 0.83 – 0.87 |
+| hashed BoW-512 | exact (seq scan) | - | 1.000 | 0.385 | 0.288 | 4.03 – 4.20 |
+| hashed BoW-512 | HNSW | 10 | 0.687 – 0.695 | 0.254 – 0.259 | 0.189 – 0.194 | 0.56 – 0.69 |
+| hashed BoW-512 | HNSW | 40 | 0.895 – 0.897 | 0.336 – 0.339 | 0.252 – 0.255 | 0.75 – 0.98 |
+| hashed BoW-512 | HNSW | 160 | 0.982 | 0.371 | 0.278 | 1.13 – 1.40 |
+
+- **Exact search in Postgres reproduces the in-memory eval exactly** (0.496 and 0.385 recall@5), which checks that storage, the `<=>` cosine operator and the score conversion are right.
+- **In Postgres, HNSW is already faster at 2k chunks.** Unlike the numpy matmul above, a Postgres sequential scan computes one distance per row through the executor and then sorts, so it costs 1–4 ms; the index walk at `ef_search`=40 is 2–5x faster.
+- **The dense/sparse split holds here too.** GloVe keeps 99.7% of the exact top-10 at `ef_search`=40; hashed BoW keeps about 90% and gives up ~5 points of recall@5. pgvector's graph does better than `hnsw.py` on the sparse vectors (0.895 vs 0.773 at ef=40) with the same M and ef_construction; I haven't isolated why yet.
+
+> the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`, the HNSW table with `python scripts/bench_hnsw.py`, and the pgvector table with `RAGEVAL_PG_DSN=postgresql://... python scripts/bench_pgvector.py` (needs a Postgres with the `vector` extension).
 
 ## quickstart
 
@@ -123,6 +140,7 @@ flowchart LR
 | `bm25.py` | Okapi BM25 inverted index + hybrid reciprocal rank fusion |
 | `index.py` | in-memory exact cosine search |
 | `hnsw.py` | HNSW approximate search from scratch (`--retrievers hnsw:glove-100`) |
+| `pgvector_index.py` | Postgres + pgvector storage, exact or HNSW (`--retrievers pgvector:glove-100`, `pgvector-exact:glove-100`; needs `RAGEVAL_PG_DSN`) |
 | `rerank.py` | none / cross-encoder |
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `evaluate.py` | runs a config over labeled queries, reports a table row |
@@ -148,8 +166,7 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [ ] MiniLM + cross-encoder rows (needs a Hugging Face download)
 - [x] weighted RRF + normalized-score fusion, tuned on a held-out dev set
 - [ ] a harder benchmark with less lexical overlap (Natural Questions or BEIR)
-- [ ] pgvector backend + HNSW vs exact recall comparison
-  - done: HNSW index from scratch and an ef sweep against exact search on SQuAD (`scripts/bench_hnsw.py`); still to do: the pgvector backend
+- [x] pgvector backend + HNSW vs exact recall comparison (`hnsw.py` from scratch, then `pgvector_index.py` in Postgres)
 - [ ] answer-level evals (faithfulness) on top of retrieval evals
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 
