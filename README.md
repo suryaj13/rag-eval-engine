@@ -80,7 +80,20 @@
 - **In Postgres, HNSW is already faster at 2k chunks.** Unlike the numpy matmul above, a Postgres sequential scan computes one distance per row through the executor and then sorts, so it costs 1–4 ms; the index walk at `ef_search`=40 is 2–5x faster.
 - **The dense/sparse split holds here too.** GloVe keeps 99.7% of the exact top-10 at `ef_search`=40; hashed BoW keeps about 90% and gives up ~5 points of recall@5. pgvector's graph does better than `hnsw.py` on the sparse vectors (0.895 vs 0.773 at ef=40) with the same M and ef_construction; I haven't isolated why yet.
 
-> the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`, the HNSW table with `python scripts/bench_hnsw.py`, and the pgvector table with `RAGEVAL_PG_DSN=postgresql://... python scripts/bench_pgvector.py` (needs a Postgres with the `vector` extension).
+**Answer-level evals: does the answer stay inside the retrieved context?** `answers.py` scores what a reader does with the chunks: SQuAD exact match and token F1 against the gold answers, *answer recall@k* (a gold answer string appears somewhere in the top-k chunks, the ceiling for any reader), and *faithfulness*: each answer sentence is a claim, supported when at least 80% of its content words occur in one single retrieved chunk. No LLM is involved yet, so two no-model readers check that the metric works: `best-sentence` answers with the retrieved sentence that shares the most words with the question (grounded by construction), and `random-sentence` answers with a sentence from a random passage (an ungrounded control). Same 2,076 chunks (400 words) and 1,000 test questions, k=5, seed 0, CPU only (2-vCPU Xeon @ 2.3 GHz cloud container, Python 3.13); all numbers are deterministic.
+
+| retriever + reader | answer recall@5 | answer contains gold | EM | F1 | faithfulness | answers w/ unsupported claim |
+|---|---|---|---|---|---|---|
+| BM25 + best-sentence | 0.915 | 0.630 | 0.001 | 0.153 | 1.000 | 0.000 |
+| BM25 + random-sentence (control) | 0.915 | 0.004 | 0.000 | 0.015 | 0.003 | 0.997 |
+| hashed BoW-512 + best-sentence | 0.421 | 0.301 | 0.001 | 0.084 | 1.000 | 0.000 |
+| hashed BoW-512 + random-sentence (control) | 0.421 | 0.004 | 0.000 | 0.015 | 0.006 | 0.994 |
+
+- **The faithfulness check separates grounded from ungrounded answers** (1.000 vs 0.003), so it can be the cheap floor an LLM judge has to beat. It is lexical: it catches answers that bring in words the context never had, and misses paraphrase and flipped meaning.
+- **Retrieval is no longer the bottleneck; the reader is.** BM25 puts a gold answer in the top 5 for 91.5% of questions, but the best-sentence reader's answer contains it only 63.0% of the time. With k=1 the reader gets 62.2% (answer recall@1 0.789), so four extra chunks buy it under one point.
+- **EM and F1 are near zero by design here**: a whole sentence is never equal to a short span like "Dane". They become meaningful once a reader that extracts or generates a short answer is plugged in.
+
+> the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`, the HNSW table with `python scripts/bench_hnsw.py`, the pgvector table with `RAGEVAL_PG_DSN=postgresql://... python scripts/bench_pgvector.py` (needs a Postgres with the `vector` extension), and the answer-level table with `rageval answers --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queries.jsonl --chunk-size 400 --overlap 0 --retrievers bm25 hashing-512 --k 5`.
 
 ## quickstart
 
@@ -143,6 +156,7 @@ flowchart LR
 | `pgvector_index.py` | Postgres + pgvector storage, exact or HNSW (`--retrievers pgvector:glove-100`, `pgvector-exact:glove-100`; needs `RAGEVAL_PG_DSN`) |
 | `rerank.py` | none / cross-encoder |
 | `metrics.py` | recall@k, MRR, nDCG@k |
+| `answers.py` | answer-level evals: EM / F1, answer recall@k, lexical faithfulness, baseline readers (`rageval answers`) |
 | `evaluate.py` | runs a config over labeled queries, reports a table row |
 | `mcp_server.py` | exposes search over MCP, stdio or Streamable HTTP |
 | `web/` | the [live site](https://suryaj13.github.io/rag-eval-engine/): `web/src/engine/` is a JS port that runs the benchmark in your browser, parity-tested against the Python; the React app around it is built to `docs/` |
@@ -168,6 +182,7 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [ ] a harder benchmark with less lexical overlap (Natural Questions or BEIR)
 - [x] pgvector backend + HNSW vs exact recall comparison (`hnsw.py` from scratch, then `pgvector_index.py` in Postgres)
 - [ ] answer-level evals (faithfulness) on top of retrieval evals
+  - done: `rageval answers` with EM/F1, answer recall@k and a lexical faithfulness check, validated with a grounded and an ungrounded no-model reader on SQuAD. Next: an LLM reader and an LLM-judge faithfulness score compared against the lexical one
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 
 MIT licensed.
