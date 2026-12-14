@@ -2,7 +2,7 @@
 
 Corpus = every paragraph in the dev set (2,067 passages across 48 Wikipedia articles).
 Queries = SQuAD questions; the relevant doc is the paragraph the question was written about,
-so labels are human-made, not generated.
+so labels are human-made, not generated. Each query also keeps its gold answer strings.
 
     python scripts/build_squad.py --n-queries 1000
 """
@@ -36,7 +36,15 @@ def main() -> None:
         for p, para in enumerate(article["paragraphs"]):
             doc_id = f"{article['title']}#{p}"
             corpus.append({"id": doc_id, "text": para["context"]})
-            questions += [{"query": qa["question"], "relevant": [doc_id]} for qa in para["qas"]]
+            questions += [
+                {
+                    "query": qa["question"],
+                    "relevant": [doc_id],
+                    # gold answer strings, for the answer-level evals (`rageval answers`)
+                    "answers": sorted({a["text"] for a in qa["answers"]}),
+                }
+                for qa in para["qas"]
+            ]
 
     random.Random(a.seed).shuffle(questions)
     queries = questions[: a.n_queries]
