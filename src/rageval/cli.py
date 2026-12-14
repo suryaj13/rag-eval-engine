@@ -1,9 +1,11 @@
-"""`rageval eval` runs every embedder x reranker combo and prints a markdown table."""
+"""`rageval eval` runs every embedder x reranker combo and prints a markdown table.
+`rageval answers` scores answers built from the retrieved chunks (correctness + faithfulness)."""
 
 from __future__ import annotations
 
 import argparse
 
+from .answers import ANSWER_TABLE_HEADER, READERS, evaluate_answers
 from .evaluate import TABLE_HEADER, build_index, evaluate, load_jsonl
 from .rerank import get_reranker
 
@@ -21,8 +23,31 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--chunk-size", type=int, default=200)
     e.add_argument("--overlap", type=int, default=40)
 
+    a = sub.add_parser("answers", help="answer-level evals: EM/F1 and faithfulness to context")
+    a.add_argument("--corpus", default="data/sample/corpus.jsonl")
+    a.add_argument("--queries", default="data/sample/queries.jsonl",
+                   help="jsonl rows with `query` and an `answers` list of gold strings")
+    a.add_argument("--retrievers", nargs="+", default=["bm25"])
+    a.add_argument("--readers", nargs="+", default=list(READERS), choices=READERS)
+    a.add_argument("--k", type=int, default=5, help="chunks handed to the reader")
+    a.add_argument("--threshold", type=float, default=0.8,
+                   help="share of a sentence's content words one chunk must contain")
+    a.add_argument("--seed", type=int, default=0)
+    a.add_argument("--chunk-size", type=int, default=200)
+    a.add_argument("--overlap", type=int, default=40)
+
     args = p.parse_args(argv)
     corpus, queries = load_jsonl(args.corpus), load_jsonl(args.queries)
+
+    if args.cmd == "answers":
+        print(ANSWER_TABLE_HEADER)
+        for name in args.retrievers:
+            index = build_index(corpus, name, args.chunk_size, args.overlap)
+            for reader in args.readers:
+                result = evaluate_answers(index, queries, corpus, reader=reader, k=args.k,
+                                          threshold=args.threshold, seed=args.seed)
+                print(result.row())
+        return
 
     print(TABLE_HEADER)
     for emb_name in args.embedders:
