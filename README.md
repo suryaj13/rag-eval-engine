@@ -109,6 +109,15 @@ rageval eval --embedders hashing-512 sentence-transformers/all-MiniLM-L6-v2 \
              --rerankers none cross-encoder/ms-marco-MiniLM-L-6-v2       # full ablation
 ```
 
+### on a BEIR dataset
+
+```bash
+# any folder with corpus.jsonl, queries.jsonl and qrels/<split>.tsv
+rageval eval --beir path/to/scifact --split test --retrievers bm25 hashing-512
+```
+
+`beir.py` follows the BEIR conventions that change scores: titles are prepended to the text, nDCG uses graded labels with linear gain, and a document with the same id as the query never counts as a hit. Relevant documents missing from the corpus stay in the denominator and print a warning. `tests/test_beir.py` checks recall, MRR and nDCG against `pytrec_eval` (the scorer BEIR uses) on 200 random graded rankings. `build_squad.py` also writes SQuAD in this layout, and `--beir data/squad-dev/beir` gives the same recall, MRR and nDCG as the results table above. MRR here looks at the top 50 chunks, not the top 10.
+
 ### as an MCP server
 
 ```bash
@@ -154,6 +163,7 @@ flowchart LR
 | `index.py` | in-memory exact cosine search |
 | `hnsw.py` | HNSW approximate search from scratch (`--retrievers hnsw:glove-100`) |
 | `pgvector_index.py` | Postgres + pgvector storage, exact or HNSW (`--retrievers pgvector:glove-100`, `pgvector-exact:glove-100`; needs `RAGEVAL_PG_DSN`) |
+| `beir.py` | loads any dataset in the BEIR folder layout (`rageval eval --beir DIR`) |
 | `rerank.py` | none / cross-encoder |
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `answers.py` | answer-level evals: EM / F1, answer recall@k, lexical faithfulness, baseline readers (`rageval answers`) |
@@ -180,6 +190,7 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [ ] MiniLM + cross-encoder rows (needs a Hugging Face download)
 - [x] weighted RRF + normalized-score fusion, tuned on a held-out dev set
 - [ ] a harder benchmark with less lexical overlap (Natural Questions or BEIR)
+  - done: a BEIR-format loader with graded nDCG, checked against `pytrec_eval` and on SQuAD. Next: download a real BEIR set (SciFact, NQ) and publish its numbers
 - [x] pgvector backend + HNSW vs exact recall comparison (`hnsw.py` from scratch, then `pgvector_index.py` in Postgres)
 - [ ] answer-level evals (faithfulness) on top of retrieval evals
   - done: `rageval answers` with EM/F1, answer recall@k and a lexical faithfulness check, validated with a grounded and an ungrounded no-model reader on SQuAD. Next: an LLM reader and an LLM-judge faithfulness score compared against the lexical one
