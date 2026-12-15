@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import sys
 
 from .answers import ANSWER_TABLE_HEADER, READERS, evaluate_answers
+from .beir import load_beir
 from .evaluate import TABLE_HEADER, build_index, evaluate, load_jsonl
 from .rerank import get_reranker
 
@@ -17,6 +19,9 @@ def main(argv: list[str] | None = None) -> None:
     e = sub.add_parser("eval", help="run retrieval evals and print a results table")
     e.add_argument("--corpus", default="data/sample/corpus.jsonl")
     e.add_argument("--queries", default="data/sample/queries.jsonl")
+    e.add_argument("--beir", metavar="DIR",
+                   help="dataset in the BEIR folder layout; replaces --corpus and --queries")
+    e.add_argument("--split", default="test", help="qrels split to score with --beir")
     e.add_argument("--embedders", "--retrievers", nargs="+", default=["hashing-512"],
                    help="embedder names, bm25, or hybrid:<a>+<b>")
     e.add_argument("--rerankers", nargs="+", default=["none"])
@@ -37,7 +42,19 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--overlap", type=int, default=40)
 
     args = p.parse_args(argv)
-    corpus, queries = load_jsonl(args.corpus), load_jsonl(args.queries)
+    if getattr(args, "beir", None):
+        data = load_beir(args.beir, args.split)
+        corpus, queries = data.corpus, data.queries
+        print(f"{args.beir} [{args.split}]: {len(corpus)} docs, {len(queries)} queries",
+              file=sys.stderr)
+        if data.missing_docs:
+            print(f"warning: {len(data.missing_docs)} relevant docs are not in the corpus and "
+                  "count as misses", file=sys.stderr)
+        if data.unlabeled:
+            print(f"warning: skipped {len(data.unlabeled)} queries with no relevant doc",
+                  file=sys.stderr)
+    else:
+        corpus, queries = load_jsonl(args.corpus), load_jsonl(args.queries)
 
     if args.cmd == "answers":
         print(ANSWER_TABLE_HEADER)
