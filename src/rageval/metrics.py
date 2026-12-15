@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 
 def recall_at_k(retrieved: Sequence[str], relevant: set[str], k: int) -> float:
@@ -19,9 +19,16 @@ def mrr(retrieved: Sequence[str], relevant: set[str]) -> float:
     return 0.0
 
 
-def ndcg_at_k(retrieved: Sequence[str], relevant: set[str], k: int) -> float:
-    dcg = sum(1.0 / math.log2(r + 1) for r, rid in enumerate(retrieved[:k], 1) if rid in relevant)
-    ideal = sum(1.0 / math.log2(r + 1) for r in range(1, min(len(relevant), k) + 1))
+def ndcg_at_k(
+    retrieved: Sequence[str], relevant: set[str] | Mapping[str, float], k: int
+) -> float:
+    """`relevant` is a set of ids (every label worth 1) or {id: grade}. Gain is linear in the
+    grade, as in trec_eval (and so BEIR); grades <= 0 count as not relevant."""
+    grades = relevant if isinstance(relevant, Mapping) else dict.fromkeys(relevant, 1.0)
+    gains = [max(grades.get(rid, 0.0), 0.0) for rid in retrieved[:k]]
+    best = sorted((g for g in grades.values() if g > 0), reverse=True)[:k]
+    dcg = sum(g / math.log2(r + 1) for r, g in enumerate(gains, 1))
+    ideal = sum(g / math.log2(r + 1) for r, g in enumerate(best, 1))
     return dcg / ideal if ideal else 0.0
 
 
