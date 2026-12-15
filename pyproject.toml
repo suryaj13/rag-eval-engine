@@ -12,8 +12,9 @@ dependencies = ["numpy>=1.26"]
 embed = ["sentence-transformers>=3.0"]
 mcp = ["mcp>=2.0"]
 pg = ["psycopg[binary]>=3.1", "pgvector>=0.3"]
-dev = [  # mcp and pg: the server and pgvector tests run in CI
+dev = [  # mcp and pg: the server and pgvector tests run in CI; pytrec_eval checks the metrics
   "pytest>=8", "ruff>=0.5", "mcp>=2.0", "psycopg[binary]>=3.1", "pgvector>=0.3",
+  "pytrec_eval-terrier>=0.5",
 ]
 viz = ["matplotlib>=3.8", "pillow>=10"]
 
