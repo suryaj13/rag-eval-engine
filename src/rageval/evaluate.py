@@ -41,7 +41,9 @@ TABLE_HEADER = (
 
 
 def load_jsonl(path: str | Path) -> list[dict]:
-    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    # Not str.splitlines(): it also splits on U+2028 and friends, which are legal inside JSON.
+    with Path(path).open(encoding="utf8") as f:
+        return [json.loads(line) for line in f if line.strip()]
 
 
 def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex | HNSWIndex:
@@ -87,7 +89,11 @@ def evaluate(
     reranker: Reranker | None = None,
     candidates: int = 50,
 ) -> EvalResult:
-    """`queries` rows look like {"query": str, "relevant": [doc_id, ...]}. Scored at doc level."""
+    """`queries` rows look like {"query": str, "relevant": [doc_id, ...]}. Scored at doc level.
+
+    Optional row keys: `grades` ({doc_id: grade}) makes nDCG use graded relevance, and `exclude`
+    ([doc_id, ...]) drops documents from the ranking before it is scored.
+    """
     reranker = reranker or NoopReranker()
     r5 = r10 = rr = nd = 0.0
     latencies = []
@@ -96,11 +102,12 @@ def evaluate(
         t0 = time.perf_counter()
         hits = reranker.rerank(q["query"], index.search(q["query"], k=candidates))
         latencies.append((time.perf_counter() - t0) * 1000)
-        ranked = dedupe([h.chunk.doc_id for h in hits])
+        exclude = set(q.get("exclude", ()))
+        ranked = [d for d in dedupe([h.chunk.doc_id for h in hits]) if d not in exclude]
         r5 += recall_at_k(ranked, relevant, 5)
         r10 += recall_at_k(ranked, relevant, 10)
         rr += mrr(ranked, relevant)
-        nd += ndcg_at_k(ranked, relevant, 10)
+        nd += ndcg_at_k(ranked, q.get("grades", relevant), 10)
     n = max(len(queries), 1)
     latencies.sort()
     p50 = latencies[len(latencies) // 2] if latencies else 0.0
