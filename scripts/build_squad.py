@@ -5,6 +5,9 @@ Queries = SQuAD questions; the relevant doc is the paragraph the question was wr
 so labels are human-made, not generated. Each query also keeps its gold answer strings.
 
     python scripts/build_squad.py --n-queries 1000
+
+The same data is also written in the BEIR layout under data/squad-dev/beir, so the BEIR loader
+can be checked on real data: both paths must give the same table.
 """
 
 from __future__ import annotations
@@ -17,6 +20,21 @@ from pathlib import Path
 
 URL = "https://raw.githubusercontent.com/rajpurkar/SQuAD-explorer/master/dataset/dev-v1.1.json"
 OUT = Path(__file__).resolve().parents[1] / "data" / "squad-dev"
+
+
+def write_beir(root: Path, corpus: list[dict], splits: dict[str, list[dict]]) -> None:
+    """Write corpus.jsonl, queries.jsonl and one qrels/<split>.tsv per split."""
+    (root / "qrels").mkdir(parents=True, exist_ok=True)
+    docs = [{"_id": d["id"], "title": "", "text": d["text"]} for d in corpus]
+    texts = []
+    for split, queries in splits.items():
+        tsv = ["query-id\tcorpus-id\tscore"]
+        for i, q in enumerate(queries):
+            texts.append({"_id": f"{split}-{i}", "text": q["query"]})
+            tsv += [f"{split}-{i}\t{doc_id}\t1" for doc_id in q["relevant"]]
+        (root / "qrels" / f"{split}.tsv").write_text("\n".join(tsv) + "\n")
+    (root / "corpus.jsonl").write_text("\n".join(json.dumps(d) for d in docs) + "\n")
+    (root / "queries.jsonl").write_text("\n".join(json.dumps(q) for q in texts) + "\n")
 
 
 def main() -> None:
@@ -52,6 +70,7 @@ def main() -> None:
     (OUT / "corpus.jsonl").write_text("\n".join(json.dumps(d) for d in corpus) + "\n")
     (OUT / "queries.jsonl").write_text("\n".join(json.dumps(q) for q in queries) + "\n")
     (OUT / "queries_dev.jsonl").write_text("\n".join(json.dumps(q) for q in dev) + "\n")
+    write_beir(OUT / "beir", corpus, {"test": queries, "dev": dev})
     print(f"{len(corpus)} passages, {len(questions)} questions, wrote {len(queries)} test + "
           f"{len(dev)} dev queries")
 
