@@ -93,7 +93,25 @@
 - **Retrieval is no longer the bottleneck; the reader is.** BM25 puts a gold answer in the top 5 for 91.5% of questions, but the best-sentence reader's answer contains it only 63.0% of the time. With k=1 the reader gets 62.2% (answer recall@1 0.789), so four extra chunks buy it under one point.
 - **EM and F1 are near zero by design here**: a whole sentence is never equal to a short span like "Dane". They become meaningful once a reader that extracts or generates a short answer is plugged in.
 
-> the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`, the HNSW table with `python scripts/bench_hnsw.py`, the pgvector table with `RAGEVAL_PG_DSN=postgresql://... python scripts/bench_pgvector.py` (needs a Postgres with the `vector` extension), and the answer-level table with `rageval answers --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queries.jsonl --chunk-size 400 --overlap 0 --retrievers bm25 hashing-512 --k 5`.
+**Judging the judge: what does a faithfulness score miss?** The random-sentence control above is an easy test, because those answers are off-topic. `judges.py` builds harder ones with labels known by construction: an answer the passage supports, and a copy with one edit that breaks it. Any function `(answer, contexts) -> score` can be graded on the pairs. `lexical` is the check above; `bigram` is the share of the answer's word pairs found in the passage. Pairs come from the 1,000 SQuAD test questions, each judged against its labelled passage, seed 0, deterministic, CPU only (Python 3.13). "Caught" is the share of broken answers flagged, "false alarms" the share of supported answers flagged, and pair accuracy is how often the supported answer outscores its broken copy (a tie counts half, so 0.5 is a coin flip).
+
+| judge | what was broken | pairs | caught at 0.80 | false alarms at 0.80 | caught, tuned cut | false alarms, tuned cut | pair accuracy |
+|---|---|---|---|---|---|---|---|
+| lexical | name/number swapped for one not in the passage | 707 | 0.075 | 0.000 | 1.000 | 0.000 | 1.000 |
+| lexical | name/number swapped for another from the passage | 619 | 0.000 | 0.000 | 0.000 | 0.000 | 0.500 |
+| lexical | "not" inserted | 888 | 0.000 | 0.000 | 0.734 | 0.000 | 0.867 |
+| lexical | question + wrong answer from the passage | 339 | 0.569 | 0.569 | 0.832 | 0.832 | 0.481 |
+| bigram | name/number swapped for one not in the passage | 707 | 0.096 | 0.000 | 1.000 | 0.000 | 1.000 |
+| bigram | name/number swapped for another from the passage | 619 | 0.040 | 0.000 | 0.963 | 0.000 | 0.981 |
+| bigram | "not" inserted | 888 | 0.026 | 0.000 | 0.995 | 0.000 | 0.998 |
+| bigram | question + wrong answer from the passage | 339 | 0.991 | 0.991 | 1.000 | 1.000 | 0.510 |
+
+- **At its default 0.80 cut, the lexical check misses almost every one-fact error.** One wrong name in a long sentence still leaves most of the words supported. The 1.000 vs 0.003 split in the previous table shows it catches off-topic answers, not wrong ones.
+- **Tuning the cut doesn't fix it.** On the 1,000 held-out dev questions the best cut for both judges is 1.00, which means "flag anything not copied word for word". That looks perfect on copied sentences (which can never be a false alarm here) and flags 83–100% of *correct* answers once the wording is a human's question instead of the passage's.
+- **On question + answer pairs both judges are a coin flip** (0.481 and 0.510), because the wrong answer is also in the passage. Telling them apart takes reading, and that row is the one an LLM judge has to win to be worth its cost.
+- The edits are mechanical, so some swaps read oddly. That makes the swap rows easier for a judge that notices bad English.
+
+> the 8-doc set in `data/sample/` is the CI smoke test. reproduce the benchmark with `python scripts/build_squad.py && bash scripts/download_glove.sh && python scripts/make_figures.py`, the HNSW table with `python scripts/bench_hnsw.py`, the pgvector table with `RAGEVAL_PG_DSN=postgresql://... python scripts/bench_pgvector.py` (needs a Postgres with the `vector` extension), and the answer-level table with `rageval answers --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queries.jsonl --chunk-size 400 --overlap 0 --retrievers bm25 hashing-512 --k 5`. The judge table is `rageval judges --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queries.jsonl` (cut at 0.80), plus `--dev-queries data/squad-dev/queries_dev.jsonl` for the tuned cut.
 
 ## quickstart
 
@@ -167,6 +185,7 @@ flowchart LR
 | `rerank.py` | none / cross-encoder |
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `answers.py` | answer-level evals: EM / F1, answer recall@k, lexical faithfulness, baseline readers (`rageval answers`) |
+| `judges.py` | grades the faithfulness judges on supported vs minimally broken answers (`rageval judges`) |
 | `evaluate.py` | runs a config over labeled queries, reports a table row |
 | `mcp_server.py` | exposes search over MCP, stdio or Streamable HTTP |
 | `web/` | the [live site](https://suryaj13.github.io/rag-eval-engine/): `web/src/engine/` is a JS port that runs the benchmark in your browser, parity-tested against the Python; the React app around it is built to `docs/` |
@@ -193,7 +212,8 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
   - done: a BEIR-format loader with graded nDCG, checked against `pytrec_eval` and on SQuAD. Next: download a real BEIR set (SciFact, NQ) and publish its numbers
 - [x] pgvector backend + HNSW vs exact recall comparison (`hnsw.py` from scratch, then `pgvector_index.py` in Postgres)
 - [ ] answer-level evals (faithfulness) on top of retrieval evals
-  - done: `rageval answers` with EM/F1, answer recall@k and a lexical faithfulness check, validated with a grounded and an ungrounded no-model reader on SQuAD. Next: an LLM reader and an LLM-judge faithfulness score compared against the lexical one
+  - done: `rageval answers` with EM/F1, answer recall@k and a lexical faithfulness check, validated with a grounded and an ungrounded no-model reader on SQuAD
+  - done: `rageval judges`, a labelled set of supported vs minimally broken answers that grades any faithfulness judge. Next: an LLM judge scored on it against the lexical one, and an LLM reader
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 
 MIT licensed.
