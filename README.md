@@ -106,8 +106,8 @@
 | bigram | "not" inserted | 888 | 0.026 | 0.000 | 0.995 | 0.000 | 0.998 |
 | bigram | question + wrong answer from the passage | 339 | 0.991 | 0.991 | 1.000 | 1.000 | 0.510 |
 
-- **At its default 0.80 cut, the lexical check misses almost every one-fact error.** One wrong name in a long sentence still leaves most of the words supported. The 1.000 vs 0.003 split in the previous table shows it catches off-topic answers, not wrong ones.
-- **Tuning the cut doesn't fix it.** On the 1,000 held-out dev questions the best cut for both judges is 1.00, which means "flag anything not copied word for word". That looks perfect on copied sentences (which can never be a false alarm here) and flags 83–100% of *correct* answers once the wording is a human's question instead of the passage's.
+- **At its default 0.80 cut, the lexical check misses almost every one-fact error in a sentence.** One wrong name in a long sentence still leaves most of the words supported. The 1.000 vs 0.003 split in the previous table shows it catches off-topic answers, not wrong ones.
+- **Tuning the cut doesn't fix it.** On the 1,000 held-out dev questions the best cut for both judges is 1.00, which means "flag any answer with a content word (lexical) or word pair (bigram) the passage lacks". That looks perfect on copied sentences (which can never be a false alarm here) and flags 83–100% of *correct* answers once the wording is a human's question instead of the passage's.
 - **On question + answer pairs both judges are a coin flip** (0.481 and 0.510), because the wrong answer is also in the passage. Telling them apart takes reading, and that row is the one an LLM judge has to win to be worth its cost.
 - The edits are mechanical, so some swaps read oddly. That makes the swap rows easier for a judge that notices bad English.
 
