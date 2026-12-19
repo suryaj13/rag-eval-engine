@@ -136,6 +136,18 @@ rageval eval --beir path/to/scifact --split test --retrievers bm25 hashing-512
 
 `beir.py` follows the BEIR conventions that change scores: titles are prepended to the text, nDCG uses graded labels with linear gain, and a document with the same id as the query never counts as a hit. Relevant documents missing from the corpus stay in the denominator and print a warning. `tests/test_beir.py` checks recall, MRR and nDCG against `pytrec_eval` (the scorer BEIR uses) on 200 random graded rankings. `build_squad.py` also writes SQuAD in this layout, and `--beir data/squad-dev/beir` gives the same recall, MRR and nDCG as the results table above. MRR here looks at the top 50 chunks, not the top 10.
 
+### with an LLM as the faithfulness judge
+
+```bash
+export RAGEVAL_LLM_API_KEY=...   # not needed for a local Ollama or vLLM server
+rageval judges --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queries.jsonl \
+               --judges lexical bigram llm --max-pairs 50 \
+               --llm-base-url https://your-endpoint/v1 --llm-model your-model \
+               --llm-cache judge-cache.jsonl --llm-price 0.10 0.40   # USD per million tokens in, out
+```
+
+`llm_judge.py` works with any OpenAI-compatible endpoint and is graded on the same labelled pairs as the lexical judges, with calls, tokens, p50 latency and cost printed next to the table. A reply without a valid score is retried once and then its pair is left out with a warning; scoring it 0 would credit the judge with an error it never caught. Replies are cached, so an interrupted run resumes without paying twice. All 2,553 pairs take two calls each, which is why `--max-pairs` exists. It is tested against a fake HTTP endpoint; no real model has been scored yet, so there is no LLM row in the results.
+
 ### as an MCP server
 
 ```bash
@@ -186,6 +198,7 @@ flowchart LR
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `answers.py` | answer-level evals: EM / F1, answer recall@k, lexical faithfulness, baseline readers (`rageval answers`) |
 | `judges.py` | grades the faithfulness judges on supported vs minimally broken answers (`rageval judges`) |
+| `llm_judge.py` | LLM faithfulness judge over any OpenAI-compatible endpoint, with caching and cost tracking |
 | `evaluate.py` | runs a config over labeled queries, reports a table row |
 | `mcp_server.py` | exposes search over MCP, stdio or Streamable HTTP |
 | `web/` | the [live site](https://suryaj13.github.io/rag-eval-engine/): `web/src/engine/` is a JS port that runs the benchmark in your browser, parity-tested against the Python; the React app around it is built to `docs/` |
@@ -213,7 +226,8 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [x] pgvector backend + HNSW vs exact recall comparison (`hnsw.py` from scratch, then `pgvector_index.py` in Postgres)
 - [ ] answer-level evals (faithfulness) on top of retrieval evals
   - done: `rageval answers` with EM/F1, answer recall@k and a lexical faithfulness check, validated with a grounded and an ungrounded no-model reader on SQuAD
-  - done: `rageval judges`, a labelled set of supported vs minimally broken answers that grades any faithfulness judge. Next: an LLM judge scored on it against the lexical one, and an LLM reader
+  - done: `rageval judges`, a labelled set of supported vs minimally broken answers that grades any faithfulness judge
+  - done: an LLM judge (`rageval judges --judges llm`) with retries, a reply cache and cost tracking, tested against a fake endpoint. Next: publish a real model's row next to the lexical one, and an LLM reader
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 
 MIT licensed.

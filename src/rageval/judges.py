@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from .answers import faithfulness, split_sentences
+from .llm_judge import UnparseableReply
 
 Judge = Callable[[str, list[str]], float]
 KINDS = ("swap-foreign", "swap-local", "negation", "qa-wrong")
@@ -205,9 +206,31 @@ JUDGE_TABLE_HEADER = (
 Scored = list[tuple[str, float, float]]  # (kind, clean score, corrupt score)
 
 
-def score_pairs(judge: Judge, pairs: list[Pair]) -> Scored:
-    """Run the judge once on both sides of every pair."""
-    return [(p.kind, judge(p.clean, [p.context]), judge(p.corrupt, [p.context])) for p in pairs]
+def sample_pairs(pairs: list[Pair], per_kind: int, seed: int = 0) -> list[Pair]:
+    """At most `per_kind` random pairs of each kind, for judges that cost money per call."""
+    rng = random.Random(seed)
+    out = []
+    for kind in KINDS:
+        group = [p for p in pairs if p.kind == kind]
+        out += rng.sample(group, min(per_kind, len(group)))
+    return out
+
+
+def score_pairs(judge: Judge, pairs: list[Pair], skipped: list[Pair] | None = None) -> Scored:
+    """Run the judge once on both sides of every pair.
+
+    If the judge gives no valid score for either side, the whole pair is added to `skipped`, so
+    the caught and false-alarm rates keep the same denominator. Without `skipped` it raises.
+    """
+    scored = []
+    for p in pairs:
+        try:
+            scored.append((p.kind, judge(p.clean, [p.context]), judge(p.corrupt, [p.context])))
+        except UnparseableReply:
+            if skipped is None:
+                raise
+            skipped.append(p)
+    return scored
 
 
 def pick_threshold(scored: Scored) -> float:

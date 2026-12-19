@@ -5,12 +5,22 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from .answers import ANSWER_TABLE_HEADER, READERS, evaluate_answers
 from .beir import load_beir
 from .evaluate import TABLE_HEADER, build_index, evaluate, load_jsonl
-from .judges import JUDGE_TABLE_HEADER, JUDGES, build_pairs, pick_threshold, score_pairs, summarize
+from .judges import (
+    JUDGE_TABLE_HEADER,
+    JUDGES,
+    build_pairs,
+    pick_threshold,
+    sample_pairs,
+    score_pairs,
+    summarize,
+)
+from .llm_judge import EndpointError, LLMJudge
 from .rerank import get_reranker
 
 
@@ -48,11 +58,26 @@ def main(argv: list[str] | None = None) -> None:
     j.add_argument("--queries", default="data/sample/queries.jsonl",
                    help="jsonl rows with `query`, `relevant` and an `answers` list")
     j.add_argument("--dev-queries", help="held-out queries to tune each judge's threshold on")
-    j.add_argument("--judges", nargs="+", default=list(JUDGES), choices=list(JUDGES))
+    j.add_argument("--judges", nargs="+", default=list(JUDGES), choices=[*JUDGES, "llm"],
+                   help="llm needs --llm-model; its API key is read from RAGEVAL_LLM_API_KEY")
     j.add_argument("--threshold", type=float, default=0.8, help="used without --dev-queries")
     j.add_argument("--seed", type=int, default=0)
+    j.add_argument("--max-pairs", type=int, metavar="N",
+                   help="judge at most N random pairs of each kind (an LLM makes 2 calls per pair)")
+    j.add_argument("--llm-model")
+    j.add_argument("--llm-base-url", default="http://localhost:11434/v1",
+                   help="any OpenAI-compatible endpoint (default: a local Ollama)")
+    j.add_argument("--llm-cache", metavar="FILE", help="jsonl of replies, reused on the next run")
+    j.add_argument("--llm-max-tokens", type=int, default=512, help="raise for reasoning models")
+    j.add_argument("--llm-price", type=float, nargs=2, metavar=("IN", "OUT"),
+                   help="USD per million prompt and completion tokens, to report the cost")
 
     args = p.parse_args(argv)
+    if args.cmd == "judges":
+        if "llm" in args.judges and not args.llm_model:
+            p.error("--judges llm needs --llm-model")
+        if args.max_pairs is not None and args.max_pairs < 1:
+            p.error("--max-pairs must be at least 1")
     if getattr(args, "beir", None):
         data = load_beir(args.beir, args.split)
         corpus, queries = data.corpus, data.queries
@@ -78,15 +103,7 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.cmd == "judges":
-        pairs = build_pairs(queries, corpus, args.seed)
-        dev = build_pairs(load_jsonl(args.dev_queries), corpus, args.seed) \
-            if args.dev_queries else None
-        print(JUDGE_TABLE_HEADER)
-        for name in args.judges:
-            judge = JUDGES[name]
-            cut = pick_threshold(score_pairs(judge, dev)) if dev else args.threshold
-            for result in summarize(name, score_pairs(judge, pairs), cut):
-                print(result.row())
+        _run_judges(args, corpus, queries)
         return
 
     print(TABLE_HEADER)
@@ -94,6 +111,39 @@ def main(argv: list[str] | None = None) -> None:
         index = build_index(corpus, emb_name, args.chunk_size, args.overlap)
         for rr_name in args.rerankers:
             print(evaluate(index, queries, get_reranker(rr_name)).row())
+
+
+def _run_judges(args: argparse.Namespace, corpus: list[dict], queries: list[dict]) -> None:
+    def load_pairs(rows: list[dict]):
+        pairs = build_pairs(rows, corpus, args.seed)
+        return sample_pairs(pairs, args.max_pairs, args.seed) if args.max_pairs else pairs
+
+    pairs = load_pairs(queries)
+    dev = load_pairs(load_jsonl(args.dev_queries)) if args.dev_queries else None
+    print(JUDGE_TABLE_HEADER)
+    for name in args.judges:
+        llm = None
+        if name == "llm":
+            llm = LLMJudge(args.llm_model, args.llm_base_url, os.environ.get("RAGEVAL_LLM_API_KEY"),
+                           cache=args.llm_cache, max_tokens=args.llm_max_tokens)
+        judge, label = llm or JUDGES[name], args.llm_model if llm else name
+        skipped, dev_skipped = [], []
+        try:
+            cut = pick_threshold(score_pairs(judge, dev, dev_skipped)) if dev else args.threshold
+            scored = score_pairs(judge, pairs, skipped)
+        except EndpointError as e:
+            hint = "; rerun to resume from the cache" if args.llm_cache else ""
+            sys.exit(f"error: {e}{hint}")
+        except ValueError as e:  # every dev pair was skipped, so there is nothing to tune on
+            sys.exit(f"error: {label}: no threshold from --dev-queries: {e}")
+        for result in summarize(label, scored, cut):
+            print(result.row())
+        if llm:
+            print(f"{label}: {llm.usage.summary(args.llm_price)}", file=sys.stderr)
+        for split, lost in (("dev", dev_skipped), ("test", skipped)):
+            if lost:
+                print(f"warning: {label} gave no valid score on {len(lost)} {split} pairs; they "
+                      "are left out of the table", file=sys.stderr)
 
 
 if __name__ == "__main__":
