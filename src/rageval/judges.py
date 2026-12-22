@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from .answers import faithfulness, split_sentences
-from .llm_judge import UnparseableReply
+from .llm import UnparseableReply
 
 Judge = Callable[[str, list[str]], float]
 KINDS = ("swap-foreign", "swap-local", "negation", "qa-wrong")

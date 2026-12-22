@@ -24,9 +24,14 @@ import random
 import re
 import string
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .bm25 import tokenize
+from .llm import UnparseableReply
+
+# A model reader: (question, contexts) -> answer, or None to abstain. May raise UnparseableReply.
+Reader = Callable[[str, list[str]], "str | None"]
 
 _ARTICLES = re.compile(r"\b(a|an|the)\b")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
@@ -142,6 +147,8 @@ class AnswerEvalResult:
     f1: float
     faithfulness: float
     unsupported_rate: float  # share of answers with at least one unsupported claim
+    abstained: float = 0.0  # share of queries the reader declined to answer (model readers only)
+    unparseable: int = 0  # replies that never parsed: scored wrong, left out of faithfulness
 
     def row(self) -> str:
         return (
@@ -163,7 +170,7 @@ def evaluate_answers(
     index,
     queries: list[dict],
     corpus: list[dict],
-    reader: str = "best-sentence",
+    reader: str | Reader = "best-sentence",
     k: int = 5,
     threshold: float = 0.8,
     seed: int = 0,
@@ -174,11 +181,19 @@ def evaluate_answers(
     `best-sentence` answers from the retrieved chunks (grounded by construction, so its
     faithfulness should be ~1); `random-sentence` answers with a sentence from a random corpus
     passage instead (an ungrounded control, so a working faithfulness metric must score it low).
+    A callable reader (e.g. `LLMReader`) is called as `reader(question, contexts)`.
+
+    A model reader may abstain (None): that counts as a wrong answer that asserts nothing, so it is
+    faithful by definition, and `abstained` reports how often it happened. A reply that never
+    parsed counts as a wrong answer too, but there is no answer to check for faithfulness, so it
+    is left out of the faithfulness averages rather than scored as faithful; `unparseable` counts
+    them.
     """
-    if reader not in READERS:
+    if isinstance(reader, str) and reader not in READERS:
         raise ValueError(f"unknown reader {reader!r}, expected one of {READERS}")
     if k < 1:
         raise ValueError("k must be >= 1")
+    label = reader if isinstance(reader, str) else getattr(reader, "name", type(reader).__name__)
     rng = random.Random(seed)
     totals = Counter()
     for q in queries:
@@ -186,25 +201,38 @@ def evaluate_answers(
         if not golds:
             raise ValueError(f"query {q['query']!r} has no gold answers")
         contexts = [h.chunk.text for h in index.search(q["query"], k=k)]
+        totals["recall"] += answer_recall(contexts, golds)
+        abstain = False
         if reader == "best-sentence":
             answer = best_sentence(q["query"], contexts)
-        else:
+        elif reader == "random-sentence":
             answer = rng.choice(split_sentences(rng.choice(corpus)["text"]))
-        faith = faithfulness(answer, contexts, threshold)
-        totals["recall"] += answer_recall(contexts, golds)
-        totals["contains"] += contains_answer(answer, golds)
-        totals["em"] += exact_match(answer, golds)
-        totals["f1"] += token_f1(answer, golds)
+        else:
+            try:
+                answer = reader(q["query"], contexts)
+            except UnparseableReply:
+                totals["unparseable"] += 1
+                continue
+            abstain = answer is None
+            totals["abstained"] += abstain
+        if not abstain:  # an abstention scores 0 on correctness and asserts nothing
+            totals["contains"] += contains_answer(answer, golds)
+            totals["em"] += exact_match(answer, golds)
+            totals["f1"] += token_f1(answer, golds)
+        faith = faithfulness("" if abstain else answer, contexts, threshold)
         totals["faith"] += faith.score
         totals["unsupported"] += bool(faith.unsupported)
     n = max(len(queries), 1)
+    judged = max(len(queries) - totals["unparseable"], 1)
     return AnswerEvalResult(
-        config=f"{index.name} top-{k} + {reader}",
+        config=f"{index.name} top-{k} + {label}",
         n_queries=len(queries),
         answer_recall=totals["recall"] / n,
         contains_gold=totals["contains"] / n,
         exact_match=totals["em"] / n,
         f1=totals["f1"] / n,
-        faithfulness=totals["faith"] / n,
-        unsupported_rate=totals["unsupported"] / n,
+        faithfulness=totals["faith"] / judged,
+        unsupported_rate=totals["unsupported"] / judged,
+        abstained=totals["abstained"] / n,
+        unparseable=totals["unparseable"],
     )
