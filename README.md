@@ -148,6 +148,19 @@ rageval judges --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/que
 
 `llm_judge.py` works with any OpenAI-compatible endpoint and is graded on the same labelled pairs as the lexical judges, with calls, tokens, p50 latency and cost printed next to the table. A reply without a valid score is retried once and then its pair is left out with a warning; scoring it 0 would credit the judge with an error it never caught. Replies are cached, so an interrupted run resumes without paying twice. All 2,553 pairs take two calls each, which is why `--max-pairs` exists. It is tested against a fake HTTP endpoint; no real model has been scored yet, so there is no LLM row in the results.
 
+### with an LLM as the reader
+
+```bash
+export RAGEVAL_LLM_API_KEY=...   # not needed for a local Ollama or vLLM server
+rageval answers --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queries.jsonl \
+                --chunk-size 400 --overlap 0 --retrievers bm25 --k 5 \
+                --readers best-sentence llm --max-queries 200 \
+                --llm-base-url https://your-endpoint/v1 --llm-model your-model \
+                --llm-cache reader-cache.jsonl --llm-price 0.10 0.40
+```
+
+`llm_reader.py` answers from the numbered top-k chunks and is scored by the same EM / F1 / faithfulness columns as the baseline readers, so its row lands in the same table. It is asked for the shortest span, because EM and F1 punish a right answer wrapped in a sentence, and it may abstain with `null` when the chunks don't contain the answer. An abstention scores 0 on correctness and asserts nothing, so it is faithful by definition; the abstention rate is printed next to the row, because a reader that never answers would otherwise get a perfect faithfulness score. A reply that never parses (after one retry) counts as a wrong answer and is left out of the faithfulness average instead of counting as faithful. It shares `llm.py` with the judge: the same retries, reply cache and cost line. It is tested against a fake endpoint, including an oracle model whose EM must equal answer recall@k; no real model has been run, so there is no LLM row in the results.
+
 ### as an MCP server
 
 ```bash
@@ -198,7 +211,9 @@ flowchart LR
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `answers.py` | answer-level evals: EM / F1, answer recall@k, lexical faithfulness, baseline readers (`rageval answers`) |
 | `judges.py` | grades the faithfulness judges on supported vs minimally broken answers (`rageval judges`) |
-| `llm_judge.py` | LLM faithfulness judge over any OpenAI-compatible endpoint, with caching and cost tracking |
+| `llm.py` | OpenAI-compatible chat client shared by the LLM judge and reader: retries with backoff, a JSONL reply cache, token and cost counts |
+| `llm_judge.py` | LLM faithfulness judge (`rageval judges --judges llm`) |
+| `llm_reader.py` | LLM reader that answers from the retrieved chunks or abstains (`rageval answers --readers llm`) |
 | `evaluate.py` | runs a config over labeled queries, reports a table row |
 | `mcp_server.py` | exposes search over MCP, stdio or Streamable HTTP |
 | `web/` | the [live site](https://suryaj13.github.io/rag-eval-engine/): `web/src/engine/` is a JS port that runs the benchmark in your browser, parity-tested against the Python; the React app around it is built to `docs/` |
@@ -227,7 +242,8 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [ ] answer-level evals (faithfulness) on top of retrieval evals
   - done: `rageval answers` with EM/F1, answer recall@k and a lexical faithfulness check, validated with a grounded and an ungrounded no-model reader on SQuAD
   - done: `rageval judges`, a labelled set of supported vs minimally broken answers that grades any faithfulness judge
-  - done: an LLM judge (`rageval judges --judges llm`) with retries, a reply cache and cost tracking, tested against a fake endpoint. Next: publish a real model's row next to the lexical one, and an LLM reader
+  - done: an LLM judge (`rageval judges --judges llm`) with retries, a reply cache and cost tracking, tested against a fake endpoint
+  - done: an LLM reader (`rageval answers --readers llm`) that answers with a span or abstains, sharing the judge's client; abstention rate reported, unparseable replies scored wrong and kept out of faithfulness; tested against a fake endpoint. Next: publish a real model's reader and judge rows
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 
 MIT licensed.
