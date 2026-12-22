@@ -1,5 +1,6 @@
 """`rageval eval` runs every embedder x reranker combo and prints a markdown table.
-`rageval answers` scores answers built from the retrieved chunks (correctness + faithfulness).
+`rageval answers` scores answers built from the retrieved chunks (correctness + faithfulness),
+by a no-model baseline reader or by an LLM (`--readers llm`).
 `rageval judges` scores the faithfulness judges themselves on answers with known labels."""
 
 from __future__ import annotations
@@ -20,7 +21,9 @@ from .judges import (
     score_pairs,
     summarize,
 )
-from .llm_judge import EndpointError, LLMJudge
+from .llm import EndpointError
+from .llm_judge import LLMJudge
+from .llm_reader import LLMReader
 from .rerank import get_reranker
 
 
@@ -45,13 +48,17 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--queries", default="data/sample/queries.jsonl",
                    help="jsonl rows with `query` and an `answers` list of gold strings")
     a.add_argument("--retrievers", nargs="+", default=["bm25"])
-    a.add_argument("--readers", nargs="+", default=list(READERS), choices=READERS)
+    a.add_argument("--readers", nargs="+", default=list(READERS), choices=[*READERS, "llm"],
+                   help="llm needs --llm-model; its API key is read from RAGEVAL_LLM_API_KEY")
     a.add_argument("--k", type=int, default=5, help="chunks handed to the reader")
     a.add_argument("--threshold", type=float, default=0.8,
                    help="share of a sentence's content words one chunk must contain")
     a.add_argument("--seed", type=int, default=0)
     a.add_argument("--chunk-size", type=int, default=200)
     a.add_argument("--overlap", type=int, default=40)
+    a.add_argument("--max-queries", type=int, metavar="N",
+                   help="score only the first N queries (an LLM reader makes 1 call per query)")
+    _add_llm_args(a, max_tokens=256)
 
     j = sub.add_parser("judges", help="grade faithfulness judges on grounded vs broken answers")
     j.add_argument("--corpus", default="data/sample/corpus.jsonl")
@@ -64,15 +71,14 @@ def main(argv: list[str] | None = None) -> None:
     j.add_argument("--seed", type=int, default=0)
     j.add_argument("--max-pairs", type=int, metavar="N",
                    help="judge at most N random pairs of each kind (an LLM makes 2 calls per pair)")
-    j.add_argument("--llm-model")
-    j.add_argument("--llm-base-url", default="http://localhost:11434/v1",
-                   help="any OpenAI-compatible endpoint (default: a local Ollama)")
-    j.add_argument("--llm-cache", metavar="FILE", help="jsonl of replies, reused on the next run")
-    j.add_argument("--llm-max-tokens", type=int, default=512, help="raise for reasoning models")
-    j.add_argument("--llm-price", type=float, nargs=2, metavar=("IN", "OUT"),
-                   help="USD per million prompt and completion tokens, to report the cost")
+    _add_llm_args(j, max_tokens=512)
 
     args = p.parse_args(argv)
+    if args.cmd == "answers":
+        if "llm" in args.readers and not args.llm_model:
+            p.error("--readers llm needs --llm-model")
+        if args.max_queries is not None and args.max_queries < 1:
+            p.error("--max-queries must be at least 1")
     if args.cmd == "judges":
         if "llm" in args.judges and not args.llm_model:
             p.error("--judges llm needs --llm-model")
@@ -93,13 +99,7 @@ def main(argv: list[str] | None = None) -> None:
         corpus, queries = load_jsonl(args.corpus), load_jsonl(args.queries)
 
     if args.cmd == "answers":
-        print(ANSWER_TABLE_HEADER)
-        for name in args.retrievers:
-            index = build_index(corpus, name, args.chunk_size, args.overlap)
-            for reader in args.readers:
-                result = evaluate_answers(index, queries, corpus, reader=reader, k=args.k,
-                                          threshold=args.threshold, seed=args.seed)
-                print(result.row())
+        _run_answers(args, corpus, queries[:args.max_queries])
         return
 
     if args.cmd == "judges":
@@ -111,6 +111,45 @@ def main(argv: list[str] | None = None) -> None:
         index = build_index(corpus, emb_name, args.chunk_size, args.overlap)
         for rr_name in args.rerankers:
             print(evaluate(index, queries, get_reranker(rr_name)).row())
+
+
+def _add_llm_args(parser: argparse.ArgumentParser, max_tokens: int) -> None:
+    parser.add_argument("--llm-model")
+    parser.add_argument("--llm-base-url", default="http://localhost:11434/v1",
+                        help="any OpenAI-compatible endpoint (default: a local Ollama)")
+    parser.add_argument("--llm-cache", metavar="FILE",
+                        help="jsonl of replies, reused on the next run")
+    parser.add_argument("--llm-max-tokens", type=int, default=max_tokens,
+                        help="raise for reasoning models")
+    parser.add_argument("--llm-price", type=float, nargs=2, metavar=("IN", "OUT"),
+                        help="USD per million prompt and completion tokens, to report the cost")
+
+
+def _run_answers(args: argparse.Namespace, corpus: list[dict], queries: list[dict]) -> None:
+    llm = None
+    if "llm" in args.readers:
+        llm = LLMReader(args.llm_model, args.llm_base_url, os.environ.get("RAGEVAL_LLM_API_KEY"),
+                        cache=args.llm_cache, max_tokens=args.llm_max_tokens)
+    print(ANSWER_TABLE_HEADER)
+    for name in args.retrievers:
+        index = build_index(corpus, name, args.chunk_size, args.overlap)
+        for reader in args.readers:
+            try:
+                result = evaluate_answers(index, queries, corpus,
+                                          reader=llm if reader == "llm" else reader, k=args.k,
+                                          threshold=args.threshold, seed=args.seed)
+            except EndpointError as e:
+                hint = "; rerun to resume from the cache" if args.llm_cache else ""
+                sys.exit(f"error: {e}{hint}")
+            print(result.row())
+            if reader == "llm":
+                print(f"{result.config}: abstained on {result.abstained:.3f} of "
+                      f"{result.n_queries} queries", file=sys.stderr)
+                if result.unparseable:
+                    print(f"warning: {result.config}: {result.unparseable} replies never parsed; "
+                          "scored wrong and left out of faithfulness", file=sys.stderr)
+    if llm:
+        print(f"{llm.model}: {llm.usage.summary(args.llm_price)}", file=sys.stderr)
 
 
 def _run_judges(args: argparse.Namespace, corpus: list[dict], queries: list[dict]) -> None:
