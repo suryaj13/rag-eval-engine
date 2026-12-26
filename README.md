@@ -125,7 +125,11 @@ rageval eval --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queri
 pip install -e ".[embed]"
 rageval eval --embedders hashing-512 sentence-transformers/all-MiniLM-L6-v2 \
              --rerankers none cross-encoder/ms-marco-MiniLM-L-6-v2       # full ablation
+rageval eval --retrievers bm25 --rerankers cross-encoder/ms-marco-MiniLM-L-6-v2 \
+             --candidates 50 --rerank-depth 5 10 20 50                   # reranker depth sweep
 ```
+
+A cross-encoder costs one forward pass per (query, passage) pair, so `--rerank-depth N` rescores only the top N of the `--candidates` retrieved hits; the rest keep the retriever's order below them. Each reranked row also prints the pairs it scored per query to stderr, which is the number its cost scales with. Model names can be local directories too.
 
 ### on a BEIR dataset
 
@@ -235,6 +239,7 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [x] BM25 + hybrid retrieval (reciprocal rank fusion)
 - [x] chunk size sweep chart
 - [ ] MiniLM + cross-encoder rows (needs a Hugging Face download)
+  - done: rerank depth (`--rerank-depth`, `--candidates`) with a per-query count of reranker pairs, and the sentence-transformers embedder and cross-encoder tested offline on tiny randomly initialised models built in the test. Left: download the real MiniLM weights and publish the rows
 - [x] weighted RRF + normalized-score fusion, tuned on a held-out dev set
 - [ ] a harder benchmark with less lexical overlap (Natural Questions or BEIR)
   - done: a BEIR-format loader with graded nDCG, checked against `pytrec_eval` and on SQuAD. Next: download a real BEIR set (SciFact, NQ) and publish its numbers
