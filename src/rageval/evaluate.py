@@ -26,6 +26,8 @@ class EvalResult:
     mrr: float
     ndcg_at_10: float
     p50_ms: float
+    # mean (query, passage) pairs the reranker scored per query: its cost, which depth sets
+    rerank_pairs: float = 0.0
 
     def row(self) -> str:
         return (
@@ -95,6 +97,7 @@ def evaluate(
     ([doc_id, ...]) drops documents from the ranking before it is scored.
     """
     reranker = reranker or NoopReranker()
+    pairs_before = getattr(reranker, "pairs_scored", 0)
     r5 = r10 = rr = nd = 0.0
     latencies = []
     for q in queries:
@@ -119,4 +122,5 @@ def evaluate(
         mrr=rr / n,
         ndcg_at_10=nd / n,
         p50_ms=p50,
+        rerank_pairs=(getattr(reranker, "pairs_scored", 0) - pairs_before) / n,
     )
