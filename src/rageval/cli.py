@@ -40,6 +40,10 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--embedders", "--retrievers", nargs="+", default=["hashing-512"],
                    help="embedder names, bm25, or hybrid:<a>+<b>")
     e.add_argument("--rerankers", nargs="+", default=["none"])
+    e.add_argument("--candidates", type=int, default=50,
+                   help="hits retrieved per query, before reranking")
+    e.add_argument("--rerank-depth", type=int, nargs="+", metavar="N",
+                   help="rescore only the top N candidates; several values sweep the depth")
     e.add_argument("--chunk-size", type=int, default=200)
     e.add_argument("--overlap", type=int, default=40)
 
@@ -84,6 +88,13 @@ def main(argv: list[str] | None = None) -> None:
             p.error("--judges llm needs --llm-model")
         if args.max_pairs is not None and args.max_pairs < 1:
             p.error("--max-pairs must be at least 1")
+    if args.cmd == "eval":
+        if args.candidates < 1:
+            p.error("--candidates must be at least 1")
+        if any(d < 1 for d in args.rerank_depth or ()):
+            p.error("--rerank-depth must be at least 1")
+        if any(d > args.candidates for d in args.rerank_depth or ()):
+            p.error("--rerank-depth can't exceed --candidates: there is nothing below to rescore")
     if getattr(args, "beir", None):
         data = load_beir(args.beir, args.split)
         corpus, queries = data.corpus, data.queries
@@ -110,7 +121,13 @@ def main(argv: list[str] | None = None) -> None:
     for emb_name in args.embedders:
         index = build_index(corpus, emb_name, args.chunk_size, args.overlap)
         for rr_name in args.rerankers:
-            print(evaluate(index, queries, get_reranker(rr_name)).row())
+            depths = [None] if rr_name in ("", "none") else (args.rerank_depth or [None])
+            for depth in depths:
+                result = evaluate(index, queries, get_reranker(rr_name, depth), args.candidates)
+                print(result.row())
+                if result.rerank_pairs:
+                    print(f"{result.config}: {result.rerank_pairs:.1f} reranker pairs per query",
+                          file=sys.stderr)
 
 
 def _add_llm_args(parser: argparse.ArgumentParser, max_tokens: int) -> None:
