@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .bm25 import BM25Index, HybridIndex
@@ -28,6 +28,8 @@ class EvalResult:
     p50_ms: float
     # mean (query, passage) pairs the reranker scored per query: its cost, which depth sets
     rerank_pairs: float = 0.0
+    # per-query scores by metric name (see METRICS), in query order, for paired significance tests
+    per_query: dict[str, list[float]] = field(default_factory=dict, repr=False)
 
     def row(self) -> str:
         return (
@@ -35,6 +37,8 @@ class EvalResult:
             f"| {self.mrr:.3f} | {self.ndcg_at_10:.3f} | {self.p50_ms:.1f} |"
         )
 
+
+METRICS = ("recall@5", "recall@10", "mrr", "ndcg@10")
 
 TABLE_HEADER = (
     "| config | recall@5 | recall@10 | MRR | nDCG@10 | p50 latency (ms) |\n"
@@ -52,7 +56,8 @@ def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex | HNSWIndex
     """`bm25`, any embedder name, `hnsw:<embedder>` (approximate search over that embedder,
     default HNSW params), `pgvector:<embedder>` / `pgvector-exact:<embedder>` (Postgres +
     pgvector with or without an HNSW index; needs `RAGEVAL_PG_DSN`), or `hybrid:<a>+<b>`
-    (reciprocal rank fusion)."""
+    (reciprocal rank fusion), optionally weighted: `hybrid:<a>+<b>@rrf=0.7` or
+    `hybrid:<a>+<b>@score=0.85` (min-max score fusion), the weight going to <a>."""
     from .embed import get_embedder
 
     for prefix, mode in (("pgvector:", "hnsw"), ("pgvector-exact:", "exact")):
@@ -71,8 +76,21 @@ def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex | HNSWIndex
             raise ValueError(f"hnsw needs a dense embedder name, got {inner!r}")
         return HNSWIndex(get_embedder(inner))
     if spec.startswith("hybrid:"):
-        a, b = spec.removeprefix("hybrid:").split("+")
-        return HybridIndex(make_index(a), make_index(b))
+        parts, _, opt = spec.removeprefix("hybrid:").partition("@")
+        a, plus, b = parts.partition("+")
+        if not (plus and a and b):
+            raise ValueError(f"hybrid needs two retrievers as hybrid:<a>+<b>, got {spec!r}")
+        if not opt:
+            return HybridIndex(make_index(a), make_index(b))
+        fusion, eq, w = opt.partition("=")
+        try:
+            weight = float(w)
+        except ValueError:
+            weight = -1.0
+        if fusion not in ("rrf", "score") or not eq or not 0 <= weight <= 1:
+            raise ValueError(f"hybrid options look like @rrf=0.7 or @score=0.85 (weight on <a>, "
+                             f"in [0, 1]), got {opt!r}")
+        return HybridIndex(make_index(a), make_index(b), weight=weight, fusion=fusion)
     if spec == "bm25":
         return BM25Index()
     return InMemoryIndex(get_embedder(spec))
@@ -98,7 +116,7 @@ def evaluate(
     """
     reranker = reranker or NoopReranker()
     pairs_before = getattr(reranker, "pairs_scored", 0)
-    r5 = r10 = rr = nd = 0.0
+    per_query: dict[str, list[float]] = {m: [] for m in METRICS}
     latencies = []
     for q in queries:
         relevant = set(q["relevant"])
@@ -107,11 +125,12 @@ def evaluate(
         latencies.append((time.perf_counter() - t0) * 1000)
         exclude = set(q.get("exclude", ()))
         ranked = [d for d in dedupe([h.chunk.doc_id for h in hits]) if d not in exclude]
-        r5 += recall_at_k(ranked, relevant, 5)
-        r10 += recall_at_k(ranked, relevant, 10)
-        rr += mrr(ranked, relevant)
-        nd += ndcg_at_k(ranked, q.get("grades", relevant), 10)
+        per_query["recall@5"].append(recall_at_k(ranked, relevant, 5))
+        per_query["recall@10"].append(recall_at_k(ranked, relevant, 10))
+        per_query["mrr"].append(mrr(ranked, relevant))
+        per_query["ndcg@10"].append(ndcg_at_k(ranked, q.get("grades", relevant), 10))
     n = max(len(queries), 1)
+    r5, r10, rr, nd = (sum(per_query[m]) for m in METRICS)
     latencies.sort()
     p50 = latencies[len(latencies) // 2] if latencies else 0.0
     return EvalResult(
@@ -123,4 +142,5 @@ def evaluate(
         ndcg_at_10=nd / n,
         p50_ms=p50,
         rerank_pairs=(getattr(reranker, "pairs_scored", 0) - pairs_before) / n,
+        per_query=per_query,
     )
