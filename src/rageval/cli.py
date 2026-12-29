@@ -11,7 +11,7 @@ import sys
 
 from .answers import ANSWER_TABLE_HEADER, READERS, evaluate_answers
 from .beir import load_beir
-from .evaluate import TABLE_HEADER, build_index, evaluate, load_jsonl
+from .evaluate import METRICS, TABLE_HEADER, build_index, evaluate, load_jsonl
 from .judges import (
     JUDGE_TABLE_HEADER,
     JUDGES,
@@ -25,6 +25,7 @@ from .llm import EndpointError
 from .llm_judge import LLMJudge
 from .llm_reader import LLMReader
 from .rerank import get_reranker
+from .stats import COMPARE_HEADER, compare_paired, compare_row
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -46,6 +47,12 @@ def main(argv: list[str] | None = None) -> None:
                    help="rescore only the top N candidates; several values sweep the depth")
     e.add_argument("--chunk-size", type=int, default=200)
     e.add_argument("--overlap", type=int, default=40)
+    e.add_argument("--compare", choices=METRICS, metavar="METRIC",
+                   help="after the table, test every config against the first one on METRIC "
+                        f"({', '.join(METRICS)}): paired randomization p-value, 95%% bootstrap CI")
+    e.add_argument("--resamples", type=int, default=10_000,
+                   help="random sign flips and bootstrap resamples for --compare")
+    e.add_argument("--seed", type=int, default=0, help="seed for --compare")
 
     a = sub.add_parser("answers", help="answer-level evals: EM/F1 and faithfulness to context")
     a.add_argument("--corpus", default="data/sample/corpus.jsonl")
@@ -95,6 +102,8 @@ def main(argv: list[str] | None = None) -> None:
             p.error("--rerank-depth must be at least 1")
         if any(d > args.candidates for d in args.rerank_depth or ()):
             p.error("--rerank-depth can't exceed --candidates: there is nothing below to rescore")
+        if args.resamples < 100:
+            p.error("--resamples must be at least 100")
     if getattr(args, "beir", None):
         data = load_beir(args.beir, args.split)
         corpus, queries = data.corpus, data.queries
@@ -118,17 +127,21 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     print(TABLE_HEADER)
+    results = []
     for emb_name in args.embedders:
         index = build_index(corpus, emb_name, args.chunk_size, args.overlap)
         for rr_name in args.rerankers:
             depths = [None] if rr_name in ("", "none") else (args.rerank_depth or [None])
             for depth in depths:
                 result = evaluate(index, queries, get_reranker(rr_name, depth), args.candidates)
+                results.append(result)
                 print(result.row())
                 if result.rerank_pairs:
                     print(f"{result.config}: {result.rerank_pairs:.1f} reranker pairs per query",
                           file=sys.stderr)
 
+    if args.compare:
+        _print_comparisons(results, args.compare, args.resamples, args.seed)
 
 def _add_llm_args(parser: argparse.ArgumentParser, max_tokens: int) -> None:
     parser.add_argument("--llm-model")
@@ -200,6 +213,22 @@ def _run_judges(args: argparse.Namespace, corpus: list[dict], queries: list[dict
             if lost:
                 print(f"warning: {label} gave no valid score on {len(lost)} {split} pairs; they "
                       "are left out of the table", file=sys.stderr)
+
+
+def _print_comparisons(results: list, metric: str, resamples: int, seed: int) -> None:
+    """Every config against the first one, paired over the same queries."""
+    if len(results) < 2:
+        print("--compare needs at least two configs (more --embedders or --rerankers)",
+              file=sys.stderr)
+        return
+    base = results[0]
+    print()
+    print(COMPARE_HEADER.format(metric=metric))
+    for r in results[1:]:
+        c = compare_paired(base.per_query[metric], r.per_query[metric], resamples, seed)
+        print(compare_row(r.config, base.config, c))
+    print(f"\n* p < 0.05 (paired randomization test, {resamples:,} sign flips; exact when 16 "
+          "or fewer queries differ). CI: paired bootstrap over queries.")
 
 
 if __name__ == "__main__":
