@@ -38,6 +38,22 @@
 
 ![fusion sweep](assets/fusion_sweep.png)
 
+**And the test itself says so.** `--compare recall@5` runs a paired randomization test and a paired bootstrap over the same 1,000 questions (10,000 sign flips and resamples, seed 0):
+
+| vs BM25 | split | recall@5 | diff | 95% CI | p | wins / losses / ties |
+|---|---|---|---|---|---|---|
+| score fusion, 0.85 BM25 | test | 0.914 vs 0.908 | +0.006 | [-0.001, +0.013] | 0.146 | 9 / 3 / 988 |
+| score fusion, 0.85 BM25 | dev | 0.922 vs 0.931 | -0.009 | [-0.019, +0.001] | 0.103 | 8 / 17 / 975 |
+| equal-weight RRF | test | 0.750 vs 0.908 | -0.158 | [-0.184, -0.133] | <0.0001 | 20 / 178 / 802 |
+
+The "win" is 12 questions out of 1,000 that disagree, split 9 to 3; it isn't significant on test and it reverses on dev. The RRF loss is real on both splits. Two configs that rank the same passage for 98.8% of questions can't be told apart by a 0.006 gap, and the wins/losses column shows that before any p-value does.
+
+```bash
+rageval eval --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queries.jsonl \
+             --chunk-size 400 --overlap 0 --compare recall@5 \
+             --retrievers bm25 "hybrid:bm25+glove-100@score=0.85" hybrid:bm25+glove-100
+```
+
 **Why BM25 wins here:** SQuAD questions reuse their passage's words. When 80%+ of a question's words appear in the gold passage, BM25 finds it **100%** of the time. Under 40% overlap that drops to **40%**. The low-overlap questions are exactly where a strong dense model should earn its keep, so a real sentence-embedding model is the next row to add.
 
 ![overlap](assets/overlap.png)
@@ -129,6 +145,8 @@ rageval eval --retrievers bm25 --rerankers cross-encoder/ms-marco-MiniLM-L-6-v2 
              --candidates 50 --rerank-depth 5 10 20 50                   # reranker depth sweep
 ```
 
+`--compare METRIC` (recall@5, recall@10, mrr or ndcg@10) adds a second table testing every config against the first one on the same queries: a paired randomization p-value (exact when 16 or fewer queries differ), a 95% paired-bootstrap interval for the difference, and per-query wins / losses / ties. `hybrid:<a>+<b>@rrf=0.7` or `@score=0.85` weights the fusion toward `<a>`.
+
 A cross-encoder costs one forward pass per (query, passage) pair, so `--rerank-depth N` rescores only the top N of the `--candidates` retrieved hits; the rest keep the retriever's order below them. Each reranked row also prints the pairs it scored per query to stderr, which is the number its cost scales with. Model names can be local directories too.
 
 ### on a BEIR dataset
@@ -213,6 +231,7 @@ flowchart LR
 | `beir.py` | loads any dataset in the BEIR folder layout (`rageval eval --beir DIR`) |
 | `rerank.py` | none / cross-encoder |
 | `metrics.py` | recall@k, MRR, nDCG@k |
+| `stats.py` | paired significance between two configs: randomization test p-value, bootstrap CI (`rageval eval --compare`) |
 | `answers.py` | answer-level evals: EM / F1, answer recall@k, lexical faithfulness, baseline readers (`rageval answers`) |
 | `judges.py` | grades the faithfulness judges on supported vs minimally broken answers (`rageval judges`) |
 | `llm.py` | OpenAI-compatible chat client shared by the LLM judge and reader: retries with backoff, a JSONL reply cache, token and cost counts |
@@ -250,5 +269,6 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
   - done: an LLM judge (`rageval judges --judges llm`) with retries, a reply cache and cost tracking, tested against a fake endpoint
   - done: an LLM reader (`rageval answers --readers llm`) that answers with a span or abstains, sharing the judge's client; abstention rate reported, unparseable replies scored wrong and kept out of faithfulness; tested against a fake endpoint. Next: publish a real model's reader and judge rows
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
+- [x] paired significance tests for config comparisons (`--compare`: randomization p-value, bootstrap CI, wins/losses/ties)
 
 MIT licensed.
