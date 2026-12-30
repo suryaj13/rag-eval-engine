@@ -11,7 +11,16 @@ import sys
 
 from .answers import ANSWER_TABLE_HEADER, READERS, evaluate_answers
 from .beir import load_beir
-from .evaluate import METRICS, TABLE_HEADER, build_index, evaluate, load_jsonl
+from .evaluate import (
+    COST_HEADER,
+    METRICS,
+    TABLE_HEADER,
+    build_index,
+    build_index_with_cost,
+    cost_row,
+    evaluate,
+    load_jsonl,
+)
 from .judges import (
     JUDGE_TABLE_HEADER,
     JUDGES,
@@ -53,6 +62,9 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--resamples", type=int, default=10_000,
                    help="random sign flips and bootstrap resamples for --compare")
     e.add_argument("--seed", type=int, default=0, help="seed for --compare")
+    e.add_argument("--cost", action="store_true",
+                   help="after the table, print what each config costs: index build time and "
+                        "memory, p50/p95/p99 search latency and queries/s")
 
     a = sub.add_parser("answers", help="answer-level evals: EM/F1 and faithfulness to context")
     a.add_argument("--corpus", default="data/sample/corpus.jsonl")
@@ -127,18 +139,29 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     print(TABLE_HEADER)
-    results = []
+    results, costs = [], []
     for emb_name in args.embedders:
-        index = build_index(corpus, emb_name, args.chunk_size, args.overlap)
+        index, build_cost = build_index_with_cost(corpus, emb_name, args.chunk_size,
+                                                  args.overlap, memory=args.cost)
         for rr_name in args.rerankers:
             depths = [None] if rr_name in ("", "none") else (args.rerank_depth or [None])
             for depth in depths:
                 result = evaluate(index, queries, get_reranker(rr_name, depth), args.candidates)
                 results.append(result)
+                costs.append(build_cost)
                 print(result.row())
                 if result.rerank_pairs:
                     print(f"{result.config}: {result.rerank_pairs:.1f} reranker pairs per query",
                           file=sys.stderr)
+
+    if args.cost:
+        print()
+        print(COST_HEADER)
+        for result, build_cost in zip(results, costs, strict=True):
+            print(cost_row(result, build_cost))
+        print(f"\nlatency: {len(queries):,} queries one at a time, retrieval of "
+              f"{args.candidates} candidates plus reranking, query embedding included. "
+              "memory: Python heap held by the built index (tracemalloc).")
 
     if args.compare:
         _print_comparisons(results, args.compare, args.resamples, args.seed)

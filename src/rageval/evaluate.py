@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
+import tracemalloc
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,6 +28,9 @@ class EvalResult:
     mrr: float
     ndcg_at_10: float
     p50_ms: float
+    p95_ms: float = 0.0
+    p99_ms: float = 0.0
+    queries_per_s: float = 0.0  # queries / total search time, one query at a time
     # mean (query, passage) pairs the reranker scored per query: its cost, which depth sets
     rerank_pairs: float = 0.0
     # per-query scores by metric name (see METRICS), in query order, for paired significance tests
@@ -44,6 +49,48 @@ TABLE_HEADER = (
     "| config | recall@5 | recall@10 | MRR | nDCG@10 | p50 latency (ms) |\n"
     "|---|---|---|---|---|---|"
 )
+
+
+COST_HEADER = (
+    "| config | chunks | model load (s) | index build (s) | index memory (MB) | p50 (ms) "
+    "| p95 (ms) | p99 (ms) | queries/s |\n"
+    "|---|---|---|---|---|---|---|---|---|"
+)
+
+
+@dataclass
+class BuildCost:
+    """What building an index cost: wall time, and the memory it keeps once built."""
+
+    chunks: int
+    build_s: float  # chunking, embedding and indexing the corpus
+    load_s: float = 0.0  # loading models / word vectors first (0 when already loaded)
+    # bytes the finished index holds on the Python heap (numpy arrays included), by tracemalloc;
+    # None when not measured, or when the index lives in another process (pgvector)
+    memory_bytes: int | None = None
+
+
+def percentile(values: list[float], q: float) -> float:
+    """Nearest-rank percentile: the smallest value with at least q% of `values` at or below it.
+
+    Always one of the measured values (no interpolation), so p99 of 100 latencies is the
+    second worst, not a blend. 0.0 for no values.
+    """
+    if not 0 < q <= 100:
+        raise ValueError(f"q must be in (0, 100], got {q}")
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    return ordered[max(1, math.ceil(q / 100 * len(ordered))) - 1]
+
+
+def cost_row(result: EvalResult, cost: BuildCost) -> str:
+    mem = "-" if cost.memory_bytes is None else f"{cost.memory_bytes / 2**20:.1f}"
+    return (
+        f"| {result.config} | {cost.chunks:,} | {cost.load_s:.2f} | {cost.build_s:.2f} | {mem} "
+        f"| {result.p50_ms:.2f} | {result.p95_ms:.2f} | {result.p99_ms:.2f} "
+        f"| {result.queries_per_s:,.0f} |"
+    )
 
 
 def load_jsonl(path: str | Path) -> list[dict]:
@@ -98,9 +145,45 @@ def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex | HNSWIndex
 
 def build_index(corpus: list[dict], embedder: Embedder | str, size: int, overlap: int):
     index = make_index(embedder) if isinstance(embedder, str) else InMemoryIndex(embedder)
+    return _fill(index, corpus, size, overlap)
+
+
+def _fill(index, corpus: list[dict], size: int, overlap: int):
     for doc in corpus:
         index.add(chunk_text(doc["id"], doc["text"], size=size, overlap=overlap))
     return index
+
+
+def build_index_with_cost(corpus: list[dict], embedder: Embedder | str, size: int, overlap: int,
+                          memory: bool = False):
+    """`build_index`, plus a `BuildCost`. Returns (index, cost).
+
+    Model loading (`make_index`, which loads GloVe or a sentence-transformers model the first
+    time a process asks for it) is timed apart from the build itself. The timed build runs
+    without tracing. With `memory=True` a second, identical build runs under tracemalloc
+    (which slows allocation, so it is never the timed one) and reports the bytes still
+    allocated once it is done, i.e. what the index keeps; the model is already loaded by
+    then, so it is not counted. pgvector keeps its data in Postgres: memory not measured.
+    """
+    t0 = time.perf_counter()
+    index = make_index(embedder) if isinstance(embedder, str) else InMemoryIndex(embedder)
+    t1 = time.perf_counter()
+    _fill(index, corpus, size, overlap)
+    cost = BuildCost(len(index), time.perf_counter() - t1, load_s=t1 - t0)
+    spec = embedder if isinstance(embedder, str) else ""
+    if memory and "pgvector" not in spec:
+        already = tracemalloc.is_tracing()
+        if not already:
+            tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            twin = build_index(corpus, embedder, size, overlap)
+            cost.memory_bytes = max(0, tracemalloc.get_traced_memory()[0] - before)
+            del twin
+        finally:
+            if not already:
+                tracemalloc.stop()
+    return index, cost
 
 
 def evaluate(
@@ -131,6 +214,7 @@ def evaluate(
         per_query["ndcg@10"].append(ndcg_at_k(ranked, q.get("grades", relevant), 10))
     n = max(len(queries), 1)
     r5, r10, rr, nd = (sum(per_query[m]) for m in METRICS)
+    total_s = sum(latencies) / 1000
     latencies.sort()
     p50 = latencies[len(latencies) // 2] if latencies else 0.0
     return EvalResult(
@@ -141,6 +225,9 @@ def evaluate(
         mrr=rr / n,
         ndcg_at_10=nd / n,
         p50_ms=p50,
+        p95_ms=percentile(latencies, 95),
+        p99_ms=percentile(latencies, 99),
+        queries_per_s=len(queries) / total_s if total_s > 0 else 0.0,
         rerank_pairs=(getattr(reranker, "pairs_scored", 0) - pairs_before) / n,
         per_query=per_query,
     )

@@ -62,6 +62,26 @@ rageval eval --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queri
 
 ![chunk sweep](assets/chunk_sweep.png)
 
+**What each retriever costs.** `--cost` adds a second table: time to load the model or word vectors, time to chunk, embed and index the corpus, the memory the built index holds, and latency percentiles over the whole query set. Same 2,076 chunks (400 words) and 1,000 test questions, 50 candidates per query, one run on a 2-vCPU Xeon @ 2.1 GHz cloud container, CPU only, Python 3.13. Latency is wall clock and moves a little from run to run; memory is the Python heap the index keeps (tracemalloc), measured on a second, untimed build.
+
+| retriever | model load (s) | index build (s) | index memory (MB) | p50 (ms) | p95 (ms) | p99 (ms) | queries/s |
+|---|---|---|---|---|---|---|---|
+| hashed bag-of-words (512) | 0.00 | 0.74 | 6.5 | 0.30 | 0.41 | 0.45 | 3,316 |
+| GloVe-100 dense, mean-pooled | 6.53 | 0.22 | 3.3 | 0.07 | 0.11 | 0.15 | 13,762 |
+| BM25 | 0.00 | 0.12 | 14.8 | 0.21 | 0.53 | 0.72 | 4,050 |
+| hybrid RRF (BM25 + GloVe) | 0.00 | 0.45 | 15.6 | 0.46 | 0.88 | 1.06 | 1,976 |
+| GloVe-100 HNSW (M=16, ef=40) | 0.00 | 1.52 | 3.7 | 0.41 | 0.48 | 0.55 | 2,462 |
+
+- **BM25's index is the biggest thing here**: 14.8 MB of Python dicts and lists for its postings, against 3.3 MB for 2,076 GloVe vectors. It's also the fastest to build.
+- **Loading GloVe costs more than everything else combined** (6.5 s to parse 400,000 word vectors). The vectors are now loaded once per process and shared, so the hybrid and HNSW rows above show 0.00: with `--retrievers glove-100 hybrid:bm25+glove-100 hnsw:glove-100` a full eval run went from 21.5–22.3 s to 9.5–9.9 s wall clock (three runs each, same machine), with identical results.
+- **The tail is where the hybrid pays**: it runs both retrievers and fuses, so its p99 is the worst of the in-memory rows.
+
+```bash
+rageval eval --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/queries.jsonl \
+             --chunk-size 400 --overlap 0 --cost \
+             --retrievers hashing-512 glove-100 bm25 hybrid:bm25+glove-100 hnsw:glove-100
+```
+
 **HNSW vs exact search.** `hnsw.py` is an HNSW graph index written from scratch (the algorithm pgvector, FAISS and hnswlib use): M=16, ef_construction=64, neighbour-selection heuristic, seed 0. `scripts/bench_hnsw.py` compares it with exact cosine search on the same 2,076 SQuAD chunks (400 words) and 1,000 test questions, CPU only (2-vCPU Xeon @ 2.1 GHz cloud container, Python 3.13). "ANN recall@10" is overlap with the exact top-10; recall@5 and MRR@10 are against the human labels. Recall columns are deterministic; latency includes embedding the query.
 
 | embedder | search | ef | ANN recall@10 | recall@5 | MRR@10 | vectors scored / query | p50 latency (ms) |
@@ -237,7 +257,7 @@ flowchart LR
 | `llm.py` | OpenAI-compatible chat client shared by the LLM judge and reader: retries with backoff, a JSONL reply cache, token and cost counts |
 | `llm_judge.py` | LLM faithfulness judge (`rageval judges --judges llm`) |
 | `llm_reader.py` | LLM reader that answers from the retrieved chunks or abstains (`rageval answers --readers llm`) |
-| `evaluate.py` | runs a config over labeled queries, reports a table row |
+| `evaluate.py` | runs a config over labeled queries, reports a table row; `--cost` adds build time, index memory and latency percentiles |
 | `mcp_server.py` | exposes search over MCP, stdio or Streamable HTTP |
 | `web/` | the [live site](https://suryaj13.github.io/rag-eval-engine/): `web/src/engine/` is a JS port that runs the benchmark in your browser, parity-tested against the Python; the React app around it is built to `docs/` |
 
@@ -270,5 +290,6 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
   - done: an LLM reader (`rageval answers --readers llm`) that answers with a span or abstains, sharing the judge's client; abstention rate reported, unparseable replies scored wrong and kept out of faithfulness; tested against a fake endpoint. Next: publish a real model's reader and judge rows
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 - [x] paired significance tests for config comparisons (`--compare`: randomization p-value, bootstrap CI, wins/losses/ties)
+- [x] cost per config (`--cost`): model load, index build time and memory, p50/p95/p99 latency, queries/s
 
 MIT licensed.
