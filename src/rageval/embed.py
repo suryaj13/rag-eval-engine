@@ -92,10 +92,26 @@ class GloveEmbedder:
         return _normalize(out)
 
 
+# Loaded models and word-vector tables, so `--retrievers glove-100 hybrid:bm25+glove-100`
+# reads the GloVe file once, not twice. Keyed on the GloVe path too, since that comes from
+# the environment. Embedders hold no per-index state, so sharing one is safe.
+_LOADED: dict[tuple[str, str | None], Embedder] = {}
+
+
 def get_embedder(name: str) -> Embedder:
-    if name.startswith("glove"):
-        return GloveEmbedder(dim=int(name.split("-")[1]) if "-" in name else 100)
+    """An embedder by name: `hashing-<dim>`, `glove-<dim>`, or a sentence-transformers model.
+
+    GloVe and sentence-transformers embedders are loaded once per process and reused.
+    """
     if name.startswith("hashing"):
         dim = int(name.split("-")[1]) if "-" in name else 512
         return HashingEmbedder(dim)
-    return SentenceTransformerEmbedder(name)
+    import os
+
+    key = (name, os.environ.get("RAGEVAL_GLOVE") if name.startswith("glove") else None)
+    if key not in _LOADED:
+        if name.startswith("glove"):
+            _LOADED[key] = GloveEmbedder(dim=int(name.split("-")[1]) if "-" in name else 100)
+        else:
+            _LOADED[key] = SentenceTransformerEmbedder(name)
+    return _LOADED[key]
