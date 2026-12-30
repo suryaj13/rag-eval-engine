@@ -22,3 +22,19 @@ def test_cli_prints_table(capsys):
     main(["eval", "--corpus", str(DATA / "corpus.jsonl"), "--queries", str(DATA / "queries.jsonl")])
     out = capsys.readouterr().out
     assert "recall@5" in out and "hashing-512 + none" in out
+
+
+def test_poker_heuristics_set_is_hard_for_lexical_search():
+    poker = DATA.parent / "poker-heuristics"
+    corpus, queries = load_jsonl(poker / "corpus.jsonl"), load_jsonl(poker / "queries.jsonl")
+    ids = {d["id"] for d in corpus}
+    assert len(corpus) == 32 and len(queries) == 200
+    assert all(q["relevant"] and set(q["relevant"]) <= ids for q in queries)
+    from rageval.chunking import chunk_text
+    from rageval.evaluate import make_index
+
+    index = make_index("bm25")
+    index.add([c for d in corpus for c in chunk_text(d["id"], d["text"], size=400, overlap=0)])
+    result = evaluate(index, queries)
+    # far below the 0.9 it gets on SQuAD: the queries and the right cards share few words
+    assert 0.1 < result.recall_at_5 < 0.5
