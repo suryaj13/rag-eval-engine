@@ -163,6 +163,7 @@ words ("checks the turn then bets the river" vs "a river bet after a checked tur
 |---|---|---|---|---|
 | hashed bag-of-words (512) | 0.141 | 0.281 | 0.297 | 0.207 |
 | BM25 | 0.231 | 0.431 | 0.524 | 0.351 |
+| BM25 + RM3 query expansion (defaults) | 0.157 | 0.314 | 0.330 | 0.232 |
 
 200 queries, 32 cards, 5.8 relevant cards per query on average. BM25 goes from 0.908 recall@5 on
 SQuAD to 0.231 here. That gap is why the reviewer matches on structure first and uses text search
@@ -171,8 +172,37 @@ itself on next.
 
 ```bash
 rageval eval --corpus data/poker-heuristics/corpus.jsonl --queries data/poker-heuristics/queries.jsonl \
-             --chunk-size 400 --overlap 0 --retrievers hashing-512 bm25
+             --chunk-size 400 --overlap 0 --retrievers hashing-512 bm25 bm25-rm3
 ```
+
+**Does classic query expansion fix the vocabulary gap? No.** `bm25-rm3` is BM25 with RM3
+pseudo-relevance feedback (`RM3Index`): search once, treat the top 10 hits as relevant, build a
+relevance model from their words weighted by first-pass score, keep its 10 most likely words,
+mix them 50/50 with the query and search again (Anserini's defaults). It's the standard no-model
+answer to "the query and the passage use different words". Paired tests against BM25 (recall@5,
+10,000 sign flips and resamples, seed 0):
+
+| set | config | recall@5 | diff | 95% CI | p | wins / losses / ties |
+|---|---|---|---|---|---|---|
+| poker heuristics | RM3, defaults | 0.157 vs 0.231 | -0.074 | [-0.097, -0.052] | <0.0001 | 24 / 92 / 84 |
+| SQuAD test | RM3, defaults | 0.873 vs 0.908 | -0.035 | [-0.050, -0.020] | <0.0001 | 14 / 49 / 937 |
+| SQuAD dev | RM3, defaults | 0.883 vs 0.931 | -0.048 | [-0.063, -0.033] | <0.0001 | 7 / 55 / 938 |
+| SQuAD dev | RM3, best of 36 (fb=1, terms=5, orig=0.9) | 0.932 vs 0.931 | +0.001 | [-0.005, +0.008] | 1.0000 | 6 / 5 / 989 |
+| SQuAD test | same config | 0.907 vs 0.908 | -0.001 | [-0.007, +0.005] | 1.0000 | 5 / 6 / 989 |
+| poker heuristics | same config | 0.218 vs 0.231 | -0.013 | [-0.028, +0.001] | 0.0824 | 20 / 33 / 147 |
+
+At the defaults it loses significantly everywhere. Tuned on SQuAD dev (feedback docs 1/3/5/10 x
+terms 5/10/20 x query weight 0.5/0.7/0.9), the best setting is the one that expands least, and it
+ties BM25 on dev and test: the tuning's answer is "turn it off". On the poker set the reason is
+visible in the expansion. For a "facing a medium bet with a bluff-catcher vs a tight-passive
+player" query, the words RM3 adds are *bluff, bet, hands, your, not, bluffs, player, range*:
+words nearly every one of the 32 cards uses, so they push every card up together and blur the
+query instead of sharpening it. On SQuAD there is one relevant passage per question and BM25
+already finds it 91% of the time, so feedback from the top 10 mostly adds the other nine
+passages' words. RM3 is built for recall-oriented search over large collections with many
+relevant documents; neither set is that. It also costs about 6x BM25's latency at the defaults
+(1.4 vs 0.2 ms p50 on SQuAD test, 2-core cloud CPU). So the vocabulary gap still needs a real
+embedding model or a reranker, which is the row the MiniLM download will add.
 
 ## quickstart
 
@@ -316,5 +346,6 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 - [x] paired significance tests for config comparisons (`--compare`: randomization p-value, bootstrap CI, wins/losses/ties)
 - [x] cost per config (`--cost`): model load, index build time and memory, p50/p95/p99 latency, queries/s
+- [x] RM3 query expansion (`bm25-rm3`), tested against paired significance on both benchmarks (it loses; tuned on dev, it ties)
 
 MIT licensed.
