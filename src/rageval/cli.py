@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> None:
                    help="dataset in the BEIR folder layout; replaces --corpus and --queries")
     e.add_argument("--split", default="test", help="qrels split to score with --beir")
     e.add_argument("--embedders", "--retrievers", nargs="+", default=["hashing-512"],
-                   help="embedder names, bm25, or hybrid:<a>+<b>")
+                   help="embedder names, bm25, bm25-rm3 (query expansion; @fb=10,terms=10,orig=0.5 to tune), or hybrid:<a>+<b>")
     e.add_argument("--rerankers", nargs="+", default=["none"])
     e.add_argument("--candidates", type=int, default=50,
                    help="hits retrieved per query, before reranking")
