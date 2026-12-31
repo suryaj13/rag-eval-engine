@@ -10,7 +10,7 @@ import tracemalloc
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .bm25 import BM25Index, HybridIndex
+from .bm25 import BM25Index, HybridIndex, RM3Index
 from .chunking import chunk_text
 from .embed import Embedder
 from .hnsw import HNSWIndex
@@ -100,7 +100,8 @@ def load_jsonl(path: str | Path) -> list[dict]:
 
 
 def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex | HNSWIndex:
-    """`bm25`, any embedder name, `hnsw:<embedder>` (approximate search over that embedder,
+    """`bm25`, `bm25-rm3` (BM25 with RM3 query expansion, see `_make_rm3` for options),
+    any embedder name, `hnsw:<embedder>` (approximate search over that embedder,
     default HNSW params), `pgvector:<embedder>` / `pgvector-exact:<embedder>` (Postgres +
     pgvector with or without an HNSW index; needs `RAGEVAL_PG_DSN`), or `hybrid:<a>+<b>`
     (reciprocal rank fusion), optionally weighted: `hybrid:<a>+<b>@rrf=0.7` or
@@ -140,7 +141,31 @@ def make_index(spec: str) -> InMemoryIndex | BM25Index | HybridIndex | HNSWIndex
         return HybridIndex(make_index(a), make_index(b), weight=weight, fusion=fusion)
     if spec == "bm25":
         return BM25Index()
+    if spec.startswith("bm25-rm3"):
+        return _make_rm3(spec)
     return InMemoryIndex(get_embedder(spec))
+
+
+def _make_rm3(spec: str) -> RM3Index:
+    """`bm25-rm3`, or with options: `bm25-rm3@fb=10,terms=10,orig=0.5` (any subset)."""
+    rest = spec.removeprefix("bm25-rm3")
+    if not rest:
+        return RM3Index()
+    names = {"fb": ("fb_docs", int), "terms": ("fb_terms", int), "orig": ("orig_weight", float)}
+    kwargs = {}
+    if rest.startswith("@"):
+        for part in rest[1:].split(","):
+            key, eq, val = part.partition("=")
+            if key not in names or not eq:
+                break
+            arg, cast = names[key]
+            try:
+                kwargs[arg] = cast(val)
+            except ValueError:
+                break
+        else:
+            return RM3Index(**kwargs)
+    raise ValueError(f"rm3 options look like bm25-rm3@fb=10,terms=10,orig=0.5, got {spec!r}")
 
 
 def build_index(corpus: list[dict], embedder: Embedder | str, size: int, overlap: int):
