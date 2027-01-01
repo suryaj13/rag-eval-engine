@@ -25,6 +25,12 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: pytest -q
+      # retrieval regression gate: fails if a config is significantly worse than the saved run
+      - run: >-
+          rageval eval --corpus data/poker-heuristics/corpus.jsonl
+          --queries data/poker-heuristics/queries.jsonl --chunk-size 400 --overlap 0
+          --retrievers bm25 bm25-rm3 hashing-512 hybrid:bm25+hashing-512
+          --baseline benchmarks/poker-heuristics.json
 
   web:
     runs-on: ubuntu-latest
