@@ -33,6 +33,7 @@ from .judges import (
 from .llm import EndpointError
 from .llm_judge import LLMJudge
 from .llm_reader import LLMReader
+from .regress import GATE_HEADER, check_against, fingerprint, gate_row, load_run, save_run
 from .rerank import get_reranker
 from .stats import COMPARE_HEADER, compare_paired, compare_row
 
@@ -65,6 +66,18 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--cost", action="store_true",
                    help="after the table, print what each config costs: index build time and "
                         "memory, p50/p95/p99 search latency and queries/s")
+
+    e.add_argument("--save", metavar="FILE",
+                   help="write every config's metrics and per-query scores to FILE (JSON)")
+    e.add_argument("--baseline", metavar="FILE",
+                   help="regression gate: compare with a run saved by --save and exit 1 if a "
+                        "gated metric dropped by more than --max-drop with p < --alpha")
+    e.add_argument("--gate-metrics", nargs="+", choices=METRICS, default=["recall@10", "ndcg@10"],
+                   metavar="METRIC", help=f"metrics --baseline checks (from {', '.join(METRICS)})")
+    e.add_argument("--max-drop", type=float, default=0.01,
+                   help="smallest drop in a gated metric that fails --baseline (default 0.01)")
+    e.add_argument("--alpha", type=float, default=0.05,
+                   help="significance level for --baseline (paired randomization test)")
 
     a = sub.add_parser("answers", help="answer-level evals: EM/F1 and faithfulness to context")
     a.add_argument("--corpus", default="data/sample/corpus.jsonl")
@@ -116,6 +129,16 @@ def main(argv: list[str] | None = None) -> None:
             p.error("--rerank-depth can't exceed --candidates: there is nothing below to rescore")
         if args.resamples < 100:
             p.error("--resamples must be at least 100")
+        if args.max_drop < 0:
+            p.error("--max-drop can't be negative")
+        if not 0 < args.alpha < 1:
+            p.error("--alpha must be between 0 and 1")
+        baseline = None
+        if args.baseline:
+            try:
+                baseline = load_run(args.baseline)
+            except (OSError, ValueError) as e:
+                p.error(f"--baseline: {e}")
     if getattr(args, "beir", None):
         data = load_beir(args.beir, args.split)
         corpus, queries = data.corpus, data.queries
@@ -165,6 +188,22 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.compare:
         _print_comparisons(results, args.compare, args.resamples, args.seed)
+
+    if args.save or baseline:
+        setup = {"corpus": args.beir or args.corpus, "queries": args.beir or args.queries,
+                 "split": args.split if args.beir else None, "chunk_size": args.chunk_size,
+                 "overlap": args.overlap, "candidates": args.candidates}
+        fp = fingerprint(corpus, queries, chunk_size=args.chunk_size, overlap=args.overlap,
+                         candidates=args.candidates)
+        if args.save:
+            try:
+                save_run(args.save, results, fp, setup)
+            except ValueError as e:
+                sys.exit(f"error: --save: {e}")
+            print(f"saved {len(results)} configs to {args.save} (fingerprint {fp})",
+                  file=sys.stderr)
+        if baseline:
+            _run_gate(args, baseline, results, fp)
 
 def _add_llm_args(parser: argparse.ArgumentParser, max_tokens: int) -> None:
     parser.add_argument("--llm-model")
@@ -236,6 +275,25 @@ def _run_judges(args: argparse.Namespace, corpus: list[dict], queries: list[dict
             if lost:
                 print(f"warning: {label} gave no valid score on {len(lost)} {split} pairs; they "
                       "are left out of the table", file=sys.stderr)
+
+
+def _run_gate(args: argparse.Namespace, baseline: dict, results: list, fp: str) -> None:
+    """Print the regression table; exit 1 if anything regressed or went missing."""
+    try:
+        checks = check_against(baseline, results, fp, tuple(args.gate_metrics), args.max_drop,
+                               args.alpha, args.resamples, args.seed)
+    except ValueError as e:
+        sys.exit(f"error: --baseline: {e}")
+    print()
+    print(GATE_HEADER)
+    for c in checks:
+        print(gate_row(c))
+    failed = [c for c in checks if c.failed]
+    if failed:
+        print(f"\nregression gate FAILED: {len(failed)} of {len(checks)} checks (drop > "
+              f"{args.max_drop} with p < {args.alpha}, or config missing)", file=sys.stderr)
+        sys.exit(1)
+    print(f"\nregression gate passed: {len(checks)} checks", file=sys.stderr)
 
 
 def _print_comparisons(results: list, metric: str, resamples: int, seed: int) -> None:

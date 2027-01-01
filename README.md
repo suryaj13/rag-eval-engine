@@ -258,6 +258,19 @@ rageval answers --corpus data/squad-dev/corpus.jsonl --queries data/squad-dev/qu
 
 `llm_reader.py` answers from the numbered top-k chunks and is scored by the same EM / F1 / faithfulness columns as the baseline readers, so its row lands in the same table. It is asked for the shortest span, because EM and F1 punish a right answer wrapped in a sentence, and it may abstain with `null` when the chunks don't contain the answer. An abstention scores 0 on correctness and asserts nothing, so it is faithful by definition; the abstention rate is printed next to the row, because a reader that never answers would otherwise get a perfect faithfulness score. A reply that never parses (after one retry) counts as a wrong answer and is left out of the faithfulness average instead of counting as faithful. It shares `llm.py` with the judge: the same retries, reply cache and cost line. It is tested against a fake endpoint, including an oracle model whose EM must equal answer recall@k; no real model has been run, so there is no LLM row in the results.
 
+### as a regression gate in CI
+
+```bash
+rageval eval --corpus data/poker-heuristics/corpus.jsonl --queries data/poker-heuristics/queries.jsonl \
+             --chunk-size 400 --overlap 0 --retrievers bm25 bm25-rm3 hashing-512 hybrid:bm25+hashing-512 \
+             --save benchmarks/poker-heuristics.json        # once, and whenever a change is meant to move the numbers
+rageval eval ...same flags... --baseline benchmarks/poker-heuristics.json   # in CI: exit 1 on a regression
+```
+
+`--save` writes every config's means and its per-query scores, with a fingerprint of the corpus, the queries (in order), chunking and `--candidates`. `--baseline` reruns, pairs each config with the saved one query by query, and fails when a gated metric (`--gate-metrics`, default recall@10 and nDCG@10) dropped by more than `--max-drop` (0.01) **and** the paired randomization test gives p below `--alpha` (0.05). Both conditions, so that three queries flipping on a small set don't block a merge, and neither does a significant but negligible 0.001. A config in the baseline that is missing from the run fails too, and a baseline whose fingerprint differs is refused instead of compared, because per-query pairing means nothing on different queries. Latency is saved but never gated; it depends on the machine. This repo's own CI runs the gate on the poker-heuristics benchmark against `benchmarks/poker-heuristics.json`.
+
+What it catches, on that benchmark (one run each, seed 0, 10,000 sign flips): setting BM25's length normalisation `b` to 2.0 instead of 0.75 fails 4 of 8 checks, e.g. BM25 recall@10 0.431 → 0.399 (p < 0.0001, 4 wins / 33 losses) and the BM25+hashing hybrid's nDCG@10 0.261 → 0.240. Two other edits I tried pass, and the gate is right to pass them: `b = 0` and dropping stopword removal both *raise* BM25's nDCG@10 or recall@10 significantly on these short cards and are reported as `improved`, which is a lead for tuning, not a failure.
+
 ### as an MCP server
 
 ```bash
@@ -307,6 +320,7 @@ flowchart LR
 | `rerank.py` | none / cross-encoder |
 | `metrics.py` | recall@k, MRR, nDCG@k |
 | `stats.py` | paired significance between two configs: randomization test p-value, bootstrap CI (`rageval eval --compare`) |
+| `regress.py` | the regression gate: saved runs with a data fingerprint, paired checks against a baseline (`rageval eval --save` / `--baseline`) |
 | `answers.py` | answer-level evals: EM / F1, answer recall@k, lexical faithfulness, baseline readers (`rageval answers`) |
 | `judges.py` | grades the faithfulness judges on supported vs minimally broken answers (`rageval judges`) |
 | `llm.py` | OpenAI-compatible chat client shared by the LLM judge and reader: retries with backoff, a JSONL reply cache, token and cost counts |
@@ -346,6 +360,7 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [x] HTTP transport for the MCP server (Streamable HTTP, with a latency comparison)
 - [x] paired significance tests for config comparisons (`--compare`: randomization p-value, bootstrap CI, wins/losses/ties)
 - [x] cost per config (`--cost`): model load, index build time and memory, p50/p95/p99 latency, queries/s
+- [x] retrieval regression gate (`--save` / `--baseline`): fails CI only on significant drops, run on every push
 - [x] RM3 query expansion (`bm25-rm3`), tested against paired significance on both benchmarks (it loses; tuned on dev, it ties)
 
 MIT licensed.
