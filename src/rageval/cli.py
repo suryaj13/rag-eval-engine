@@ -6,6 +6,7 @@ by a no-model baseline reader or by an LLM (`--readers llm`).
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
@@ -35,6 +36,7 @@ from .llm_judge import LLMJudge
 from .llm_reader import LLMReader
 from .regress import GATE_HEADER, check_against, fingerprint, gate_row, load_run, save_run
 from .rerank import get_reranker
+from .slices import overlap_slices, per_query_rows, slice_table
 from .stats import COMPARE_HEADER, compare_paired, compare_row
 
 
@@ -67,6 +69,14 @@ def main(argv: list[str] | None = None) -> None:
                    help="after the table, print what each config costs: index build time and "
                         "memory, p50/p95/p99 search latency and queries/s")
 
+    e.add_argument("--slice-by", choices=["overlap"],
+                   help="also break a metric down by query-vs-answer lexical overlap terciles "
+                        "(share of query words found in its relevant docs)")
+    e.add_argument("--slice-metric", choices=METRICS, default="recall@10",
+                   help="metric for --slice-by (default recall@10)")
+    e.add_argument("--per-query", metavar="FILE",
+                   help="write one jsonl row per query: every config's scores and the rank of "
+                        "its first relevant doc (plus overlap and slice with --slice-by)")
     e.add_argument("--save", metavar="FILE",
                    help="write every config's metrics and per-query scores to FILE (JSON)")
     e.add_argument("--baseline", metavar="FILE",
@@ -161,6 +171,13 @@ def main(argv: list[str] | None = None) -> None:
         _run_judges(args, corpus, queries)
         return
 
+    slices = None
+    if args.slice_by:
+        try:
+            slices = overlap_slices(queries, corpus)
+        except ValueError as e:
+            sys.exit(f"error: --slice-by: {e}")
+
     print(TABLE_HEADER)
     results, costs = [], []
     for emb_name in args.embedders:
@@ -185,6 +202,22 @@ def main(argv: list[str] | None = None) -> None:
         print(f"\nlatency: {len(queries):,} queries one at a time, retrieval of "
               f"{args.candidates} candidates plus reranking, query embedding included. "
               "memory: Python heap held by the built index (tracemalloc).")
+
+    if slices is not None:
+        print()
+        print(slice_table(results, slices, args.slice_metric))
+        print(f"\noverlap: share of a query's distinct content words found in its relevant docs;"
+              f" slices cut at {slices.cuts[0]:.2f} and {slices.cuts[1]:.2f} (ties stay together)",
+              file=sys.stderr)
+
+    if args.per_query:
+        try:
+            with open(args.per_query, "w", encoding="utf8") as f:
+                rows = per_query_rows(queries, results, slices)
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+        except OSError as e:
+            sys.exit(f"error: --per-query: {e}")
+        print(f"wrote {len(queries)} per-query rows to {args.per_query}", file=sys.stderr)
 
     if args.compare:
         _print_comparisons(results, args.compare, args.resamples, args.seed)
