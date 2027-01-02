@@ -204,6 +204,30 @@ relevant documents; neither set is that. It also costs about 6x BM25's latency a
 (1.4 vs 0.2 ms p50 on SQuAD test, 2-core cloud CPU). So the vocabulary gap still needs a real
 embedding model or a reranker, which is the row the MiniLM download will add.
 
+**Which queries does each retriever miss? Slice by overlap.** `--slice-by overlap` scores each
+query by the share of its distinct content words (BM25's tokenizer, stopwords dropped) that appear
+in its relevant cards, cuts the set into terciles of that score (ties stay in one slice), and
+breaks a metric down per slice, paired across configs. `--per-query FILE` writes one jsonl row per
+query with every config's scores, the rank of its first relevant card, and its overlap and slice:
+the file to open when asking why a config lost.
+
+```bash
+rageval eval --corpus data/poker-heuristics/corpus.jsonl --queries data/poker-heuristics/queries.jsonl \
+             --chunk-size 400 --overlap 0 --retrievers bm25 hashing-512 hybrid:bm25+hashing-512 \
+             --slice-by overlap --per-query misses.jsonl
+```
+
+| config (recall@10) | low overlap (n=70, 0.21-0.45) | mid overlap (n=64, 0.45-0.56) | high overlap (n=66, 0.56-0.77) |
+|---|---|---|---|
+| BM25 | 0.401 | 0.429 | 0.466 |
+| hashed bag-of-words (512) | 0.253 | 0.287 | 0.305 |
+| hybrid (RRF) | 0.298 | 0.322 | 0.330 |
+
+On this set overlap moves every retriever by about the same amount and never changes the order:
+even the top third of queries shares at most 77% of its words with the right cards, so no slice
+looks like SQuAD. The breakdown is there for the row that should change the order, a sentence
+embedder, whose gain over BM25 should be largest in the low-overlap column.
+
 ## quickstart
 
 ```bash
@@ -362,5 +386,6 @@ Three views: **Search** (one question, three ranked lists, and a rank ladder sho
 - [x] cost per config (`--cost`): model load, index build time and memory, p50/p95/p99 latency, queries/s
 - [x] retrieval regression gate (`--save` / `--baseline`): fails CI only on significant drops, run on every push
 - [x] RM3 query expansion (`bm25-rm3`), tested against paired significance on both benchmarks (it loses; tuned on dev, it ties)
+- [x] metrics sliced by query-vs-answer lexical overlap (`--slice-by overlap`) and a per-query dump for error analysis (`--per-query`)
 
 MIT licensed.
